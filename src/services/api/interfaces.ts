@@ -1,0 +1,477 @@
+import type { DatePeriodFilter } from '@/lib/finance';
+import type {
+  Attachment,
+  AuditLog,
+  Customer,
+  CustomerDetailDTO,
+  CustomerListDTO,
+  DashboardSummaryDTO,
+  ExpenseCategory,
+  ExpenseEnrichedDTO,
+  InstallmentInterval,
+  LeadEnrichedDTO,
+  LeadSource,
+  LeadStatus,
+  Model,
+  ModelStorekeeperDTO,
+  MotorcycleDetailDTO,
+  MotorcycleDTO,
+  MotorcycleStatus,
+  PaymentEnrichedDTO,
+  PaymentMethod,
+  PublicMotorcycleDTO,
+  PublicWarrantyCheckDTO,
+  PurchaseOrderEnrichedDTO,
+  ReceivingBikeDTO,
+  ReportDataDTO,
+  ReturnApprovalEffects,
+  ReturnDTO,
+  ReturnFullDTO,
+  SafeUser,
+  SaleDTO,
+  SalePlanType,
+  SaleStatus,
+  Supplier,
+  SupplierListDTO,
+  SupplierPaymentEnrichedDTO,
+  UserRole,
+  WarrantyClaimStatus,
+  WarrantyEnrichedDTO,
+} from '@/types';
+
+export interface AuthService {
+  login(identifier: string, password: string): Promise<{ user: SafeUser; requiresOtp: boolean }>;
+  verifyOtp(userId: string, otpCode: string): Promise<SafeUser>;
+  logout(): Promise<void>;
+  getCurrentUser(): Promise<SafeUser | null>;
+  resetDemoData(): Promise<void>;
+}
+
+export interface PublicService {
+  getAvailableMotorcycles(filters?: {
+    brand?: string;
+    year?: number;
+    minPrice?: number;
+    maxPrice?: number;
+    status?: 'In Stock' | 'Reserved';
+    sort?: 'newest' | 'price_asc' | 'price_desc';
+  }): Promise<PublicMotorcycleDTO[]>;
+  getFeaturedMotorcycles(limit?: number): Promise<PublicMotorcycleDTO[]>;
+  getMotorcycleById(id: string): Promise<PublicMotorcycleDTO | null>;
+  checkWarranty(vin: string, phone: string): Promise<PublicWarrantyCheckDTO>;
+  submitLead(input: {
+    name: string;
+    phone: string;
+    email?: string;
+    source: LeadSource;
+    motorcycle_id?: string;
+    preferred_date?: string;
+    message: string;
+  }): Promise<{ id: string }>;
+}
+
+export interface ModelService {
+  list(actor: SafeUser): Promise<(Model | ModelStorekeeperDTO)[]>;
+  create(
+    actor: SafeUser,
+    input: Omit<Model, 'id' | 'created_at' | 'is_active'>,
+  ): Promise<Model>;
+  update(
+    actor: SafeUser,
+    id: string,
+    patch: Partial<Omit<Model, 'id' | 'created_at'>>,
+  ): Promise<Model>;
+  deactivate(actor: SafeUser, id: string, reason: string): Promise<Model>;
+  reactivate(actor: SafeUser, id: string, reason: string): Promise<Model>;
+}
+
+export interface MotorcycleService {
+  list(
+    actor: SafeUser,
+    filters?: {
+      status?: MotorcycleStatus;
+      brand?: string;
+      modelId?: string;
+      location?: string;
+      year?: number;
+      search?: string;
+    },
+  ): Promise<MotorcycleDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<MotorcycleDetailDTO | null>;
+  create(
+    actor: SafeUser,
+    input: {
+      model_id: string;
+      vin: string;
+      engine_no: string;
+      color: string;
+      year: number;
+      cost?: number;
+      list_price?: number;
+      supplier_id?: string;
+      po_id?: string;
+      status: 'Ordered' | 'In Transit' | 'In Stock';
+      location: string;
+      condition_note?: string;
+      show_on_website: boolean;
+      photos?: string[];
+    },
+  ): Promise<MotorcycleDTO>;
+  update(
+    actor: SafeUser,
+    id: string,
+    patch: {
+      vin?: string;
+      engine_no?: string;
+      color?: string;
+      year?: number;
+      cost?: number;
+      list_price?: number;
+      location?: string;
+      condition_note?: string;
+      show_on_website?: boolean;
+      photos?: string[];
+    },
+  ): Promise<MotorcycleDTO>;
+  changeStatus(
+    actor: SafeUser,
+    id: string,
+    toStatus: MotorcycleStatus,
+    note?: string,
+  ): Promise<MotorcycleDetailDTO>;
+  addAttachment(
+    actor: SafeUser,
+    id: string,
+    attachment: Omit<Attachment, 'id' | 'uploaded_by' | 'uploaded_at'>,
+  ): Promise<MotorcycleDTO>;
+}
+
+export interface LeadService {
+  list(actor: SafeUser): Promise<LeadEnrichedDTO[]>;
+  updateStatus(
+    actor: SafeUser,
+    id: string,
+    status: LeadStatus,
+    followUpDate?: string,
+  ): Promise<LeadEnrichedDTO>;
+  addNote(actor: SafeUser, id: string, text: string): Promise<LeadEnrichedDTO>;
+  close(actor: SafeUser, id: string, reason: string): Promise<LeadEnrichedDTO>;
+  convertToCustomer(
+    actor: SafeUser,
+    leadId: string,
+    customerInput: Omit<Customer, 'id' | 'created_at' | 'follow_up_history'>,
+  ): Promise<{ lead: LeadEnrichedDTO; customer: CustomerListDTO }>;
+}
+
+export interface CustomerService {
+  list(actor: SafeUser, search?: string): Promise<CustomerListDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<CustomerDetailDTO | null>;
+  create(
+    actor: SafeUser,
+    input: Omit<Customer, 'id' | 'created_at' | 'follow_up_history'>,
+  ): Promise<CustomerListDTO>;
+  update(
+    actor: SafeUser,
+    id: string,
+    patch: Partial<Omit<Customer, 'id' | 'created_at' | 'follow_up_history'>>,
+  ): Promise<CustomerListDTO>;
+  addFollowUp(
+    actor: SafeUser,
+    customerId: string,
+    input: { note: string; due_date?: string },
+  ): Promise<CustomerDetailDTO>;
+  toggleFollowUpDone(
+    actor: SafeUser,
+    customerId: string,
+    entryId: string,
+  ): Promise<CustomerDetailDTO>;
+}
+
+export interface SalesService {
+  list(
+    actor: SafeUser,
+    filters?: {
+      status?: SaleStatus;
+      soldBy?: string;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      onlyMine?: boolean;
+    },
+  ): Promise<SaleDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<SaleDTO | null>;
+  create(
+    actor: SafeUser,
+    input: {
+      customer_id: string;
+      motorcycle_id: string;
+      discount: number;
+      discount_reason?: string;
+      plan_type: SalePlanType;
+      installment_config?: {
+        installment_count: number;
+        interval: InstallmentInterval;
+        first_due_date: string;
+        downpayment: number;
+      };
+      initial_payment?: {
+        amount: number;
+        method: PaymentMethod;
+        reference_no?: string;
+        note?: string;
+      };
+      exchange_return_id?: string;
+    },
+  ): Promise<{
+    sale: SaleDTO;
+    initial_receipt?: PaymentEnrichedDTO;
+    warranty?: WarrantyEnrichedDTO;
+  }>;
+  approveDiscount(actor: SafeUser, saleId: string): Promise<SaleDTO>;
+  rejectDiscount(actor: SafeUser, saleId: string, reason: string): Promise<SaleDTO>;
+  cancelSale(
+    actor: SafeUser,
+    saleId: string,
+    reason: string,
+    refundMethod?: PaymentMethod,
+  ): Promise<SaleDTO>;
+}
+
+export interface PaymentService {
+  list(
+    actor: SafeUser,
+    filters?: {
+      method?: PaymentMethod;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      saleId?: string;
+    },
+  ): Promise<PaymentEnrichedDTO[]>;
+  recordPayment(
+    actor: SafeUser,
+    input: {
+      sale_id: string;
+      amount: number;
+      method: PaymentMethod;
+      reference_no?: string;
+      paid_at?: string;
+      note?: string;
+    },
+  ): Promise<{
+    payment: PaymentEnrichedDTO;
+    sale: SaleDTO;
+    warranty_created?: WarrantyEnrichedDTO;
+  }>;
+}
+
+export interface ReturnService {
+  list(actor: SafeUser): Promise<ReturnDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<ReturnDTO | null>;
+  requestReturn(
+    actor: SafeUser,
+    input: {
+      sale_id: string;
+      reason: string;
+      condition: string;
+      refund_amount: number;
+      refund_method: PaymentMethod;
+      is_exchange: boolean;
+    },
+  ): Promise<ReturnFullDTO>;
+  approveReturn(actor: SafeUser, returnId: string): Promise<ReturnApprovalEffects>;
+  rejectReturn(actor: SafeUser, returnId: string, reason: string): Promise<ReturnFullDTO>;
+  completeInspection(
+    actor: SafeUser,
+    returnId: string,
+    outcome: 'In Stock' | 'Workshop',
+    note: string,
+  ): Promise<ReturnDTO>;
+}
+
+export interface WarrantyService {
+  list(actor: SafeUser, search?: string): Promise<WarrantyEnrichedDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<WarrantyEnrichedDTO | null>;
+  addClaim(
+    actor: SafeUser,
+    warrantyId: string,
+    input: {
+      date: string;
+      issue: string;
+      status: WarrantyClaimStatus;
+      resolution_note?: string;
+    },
+  ): Promise<WarrantyEnrichedDTO>;
+  updateClaim(
+    actor: SafeUser,
+    warrantyId: string,
+    claimId: string,
+    patch: { status: WarrantyClaimStatus; resolution_note?: string },
+  ): Promise<WarrantyEnrichedDTO>;
+}
+
+export interface PurchasingService {
+  listSuppliers(actor: SafeUser): Promise<SupplierListDTO[]>;
+  getSupplierById(
+    actor: SafeUser,
+    id: string,
+  ): Promise<{
+    supplier: SupplierListDTO;
+    purchase_orders: PurchaseOrderEnrichedDTO[];
+    payments: SupplierPaymentEnrichedDTO[];
+  } | null>;
+  createSupplier(
+    actor: SafeUser,
+    input: Omit<Supplier, 'id' | 'created_at' | 'is_active' | 'attachments'>,
+  ): Promise<SupplierListDTO>;
+  updateSupplier(
+    actor: SafeUser,
+    id: string,
+    patch: Partial<Omit<Supplier, 'id' | 'created_at' | 'attachments'>>,
+  ): Promise<SupplierListDTO>;
+  deactivateSupplier(actor: SafeUser, id: string, reason: string): Promise<SupplierListDTO>;
+  reactivateSupplier(actor: SafeUser, id: string, reason: string): Promise<SupplierListDTO>;
+  addSupplierAttachment(
+    actor: SafeUser,
+    id: string,
+    attachment: Omit<Attachment, 'id' | 'uploaded_by' | 'uploaded_at'>,
+  ): Promise<SupplierListDTO>;
+  listPOs(actor: SafeUser): Promise<PurchaseOrderEnrichedDTO[]>;
+  getPOById(actor: SafeUser, id: string): Promise<PurchaseOrderEnrichedDTO | null>;
+  createPO(
+    actor: SafeUser,
+    input: {
+      supplier_id: string;
+      expected_at?: string;
+      notes?: string;
+      lines: {
+        model_id: string;
+        quantity: number;
+        unit_cost: number;
+        color?: string;
+        year?: number;
+        location?: string;
+      }[];
+    },
+  ): Promise<PurchaseOrderEnrichedDTO>;
+  cancelPO(actor: SafeUser, id: string, reason: string): Promise<PurchaseOrderEnrichedDTO>;
+  addPOAttachment(
+    actor: SafeUser,
+    poId: string,
+    attachment: Omit<Attachment, 'id' | 'uploaded_by' | 'uploaded_at'>,
+  ): Promise<PurchaseOrderEnrichedDTO>;
+  recordSupplierPayment(
+    actor: SafeUser,
+    input: {
+      supplier_id: string;
+      po_id: string;
+      amount: number;
+      method: PaymentMethod;
+      reference_no?: string;
+      paid_at?: string;
+      note?: string;
+    },
+  ): Promise<SupplierPaymentEnrichedDTO>;
+  listReceivingQueue(actor: SafeUser): Promise<ReceivingBikeDTO[]>;
+  markBikeInTransit(actor: SafeUser, bikeId: string, note?: string): Promise<ReceivingBikeDTO>;
+  receiveBike(
+    actor: SafeUser,
+    bikeId: string,
+    input: {
+      vin: string;
+      engine_no: string;
+      location: string;
+      condition_note: string;
+      show_on_website?: boolean;
+      photos?: string[];
+    },
+  ): Promise<MotorcycleDTO>;
+}
+
+export interface ExpenseService {
+  list(
+    actor: SafeUser,
+    filters?: {
+      category?: ExpenseCategory;
+      startDate?: string;
+      endDate?: string;
+      includeVoided?: boolean;
+    },
+  ): Promise<ExpenseEnrichedDTO[]>;
+  create(
+    actor: SafeUser,
+    input: { category: ExpenseCategory; amount: number; date: string; note: string },
+  ): Promise<ExpenseEnrichedDTO>;
+  voidExpense(actor: SafeUser, id: string, reason: string): Promise<ExpenseEnrichedDTO>;
+}
+
+export interface DashboardAndReportService {
+  getDashboardSummary(actor: SafeUser, period?: DatePeriodFilter): Promise<DashboardSummaryDTO>;
+  getReports(
+    actor: SafeUser,
+    filters: {
+      startDate?: string;
+      endDate?: string;
+      soldBy?: string;
+      brand?: string;
+      modelId?: string;
+    },
+  ): Promise<ReportDataDTO>;
+}
+
+export interface UserService {
+  list(actor: SafeUser): Promise<SafeUser[]>;
+  create(
+    actor: SafeUser,
+    input: {
+      name: string;
+      email: string;
+      username: string;
+      phone: string;
+      role: UserRole;
+      password: string;
+    },
+  ): Promise<SafeUser>;
+  updateRole(
+    actor: SafeUser,
+    userId: string,
+    role: UserRole,
+    reason?: string,
+  ): Promise<SafeUser>;
+  deactivate(actor: SafeUser, userId: string, reason: string): Promise<SafeUser>;
+  reactivate(actor: SafeUser, userId: string, reason: string): Promise<SafeUser>;
+  resetPassword(actor: SafeUser, userId: string, newPassword: string): Promise<void>;
+  listSalesReps(actor: SafeUser): Promise<{ id: string; name: string; role: UserRole }[]>;
+}
+
+export interface AuditService {
+  list(
+    actor: SafeUser,
+    filters?: {
+      userId?: string;
+      action?: string;
+      table?: string;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+    },
+  ): Promise<AuditLog[]>;
+}
+
+export interface OrnixServices {
+  auth: AuthService;
+  public: PublicService;
+  models: ModelService;
+  motorcycles: MotorcycleService;
+  leads: LeadService;
+  customers: CustomerService;
+  sales: SalesService;
+  payments: PaymentService;
+  returns: ReturnService;
+  warranties: WarrantyService;
+  purchasing: PurchasingService;
+  expenses: ExpenseService;
+  reports: DashboardAndReportService;
+  users: UserService;
+  audit: AuditService;
+}

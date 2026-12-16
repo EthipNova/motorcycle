@@ -1,0 +1,62 @@
+/**
+ * Centralized user-facing strings (D13) so Amharic localization can be plugged in later
+ * without touching UI components.
+ */
+export const strings = {
+  brand: {
+    name: 'ORNIX',
+    fullName: 'ORNIX Motors',
+    portalTitle: 'Staff Portal',
+    publicTagline: 'Engineered for the road ahead.',
+  },
+  publicNav: {
+    home: 'Home',
+    motorcycles: 'Available Motorcycles',
+    warrantyCheck: 'Warranty Check',
+    contact: 'Contact',
+    staffPortal: 'Staff Portal',
+  },
+  auth: {
+    loginTitle: 'Sign in to ORNIX Portal',
+    loginSubtitle: 'Enter your individual staff credentials to access your workspace.',
+    emailOrUsername: 'Email or Username',
+    password: 'Password',
+    signIn: 'Sign In',
+    signingIn: 'Signing in...',
+    backToWebsite: 'Back to website',
+    demoPanelTitle: 'DEMO — Quick Role Sign-In',
+    demoPanelHint: 'Click any role below to fill its demo credentials, or reset demo data.',
+    otpTitle: 'Two-Factor Verification',
+    otpSubtitle: 'Enter the 6-digit verification code sent to your device.',
+    verifyOtp: 'Verify & Continue',
+    forbiddenTitle: 'Access Restricted (403)',
+    forbiddenBody: 'Your role does not have permission to view this page.',
+    notFoundTitle: 'Page Not Found (404)',
+    notFoundBody: 'The page or record you requested could not be found.',
+    resetDemoData: 'Reset Demo Data',
+  },
+  formulas: {
+    revenue: 'Revenue = Sum of final price of bikes sold in the period (Completed, non-returned sales — same basis as Gross profit and Best-selling models).',
+    cashCollected: 'Cash collected = Payments received minus refunds, in the period.',
+    grossProfit: 'Gross profit = Final price minus snapshotted bike cost, for bikes sold in the period (Completed, non-returned sales — same basis as Revenue).',
+    netProfit: 'Net profit = Gross profit minus active expenses for the period.',
+    customerOwes: 'Customer owes = Final price minus payments received (per open sale).',
+    weOweSupplier: 'We owe supplier = Purchase order total minus supplier payments.',
+    inventoryValue: 'Inventory value = Sum of cost of all bikes In Stock, Reserved, or In Transit.',
+    bikesSold: 'Bikes sold = Count of Completed, non-returned sales in the period (same basis as Revenue and Best-selling models).',
+    expenses: 'Expenses = Sum of active (non-voided) dealership expenses in the period.',
+  },
+  common: {
+    noHardDeletesNotice: 'Records are never permanently deleted. Use Cancel, Void, or Deactivate with a reason.',
+    privatePhotoLock: 'Private ID Photo — Click to Reveal',
+    hidePhoto: 'Hide ID Photo',
+    loading: 'Loading data...',
+    retry: 'Retry',
+    save: 'Save',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+    reasonRequired: 'A reason is required for audit compliance.',
+    exportPdf: 'Export PDF',
+    exportExcel: 'Export Excel',
+  },
+} as const;

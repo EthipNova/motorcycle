@@ -1,0 +1,373 @@
+import type {
+  Attachment,
+  BikeBodyType,
+  Customer,
+  DiscountApprovalStatus,
+  Expense,
+  InstallmentPlan,
+  Lead,
+  Model,
+  Motorcycle,
+  MotorcycleEvent,
+  MotorcycleStatus,
+  Payment,
+  POLine,
+  PurchaseOrder,
+  ReturnRecord,
+  ReturnStatus,
+  Sale,
+  SalePlanType,
+  SaleStatus,
+  Supplier,
+  SupplierPayment,
+  UserRole,
+  Warranty,
+  WarrantyClaim,
+  WarrantyStatus,
+} from './domain';
+
+/** Public website bike DTO: strictly omits VIN, engine_no, cost, supplier, PO, arrived_on, and customer data */
+export interface PublicMotorcycleDTO {
+  id: string;
+  model_id: string;
+  brand: string;
+  model_name: string;
+  engine_cc: number;
+  body_type: BikeBodyType;
+  warranty_months: number;
+  color: string;
+  year: number;
+  list_price: number;
+  status: 'In Stock' | 'Reserved';
+  photos: string[];
+  created_at: string;
+}
+
+/** Public warranty lookup result: strictly omits customer PII */
+export interface PublicWarrantyCheckDTO {
+  found: boolean;
+  status?: WarrantyStatus;
+  model_name?: string;
+  start_date?: string;
+  end_date?: string;
+  days_remaining?: number;
+  void_reason?: string;
+  terms?: string;
+}
+
+/** Role-masked Model DTO: Storekeeper never receives default_price */
+export interface ModelPublicDTO extends Omit<Model, 'default_price'> {
+  default_price?: number;
+}
+
+export type ModelStorekeeperDTO = Omit<Model, 'default_price'>;
+
+/** Role-masked Motorcycle DTOs */
+export interface MotorcycleBaseEnriched {
+  id: string;
+  vin: string;
+  engine_no: string;
+  model_id: string;
+  brand: string;
+  model_name: string;
+  engine_cc: number;
+  body_type: BikeBodyType;
+  color: string;
+  year: number;
+  supplier_id?: string;
+  supplier_name?: string;
+  po_id?: string;
+  po_number?: string;
+  status: MotorcycleStatus;
+  location: string;
+  show_on_website: boolean;
+  arrived_on?: string;
+  condition_note?: string;
+  photos: string[];
+  attachments: Attachment[];
+  created_at: string;
+  open_sale_id?: string;
+  open_sale_customer_id?: string;
+  completed_sale_id?: string;
+}
+
+export interface MotorcycleOwnerDTO extends MotorcycleBaseEnriched {
+  cost: number;
+  list_price: number;
+}
+
+export interface MotorcycleNoCostDTO extends MotorcycleBaseEnriched {
+  list_price: number;
+  cost?: never;
+}
+
+export interface MotorcycleStoreDTO extends MotorcycleBaseEnriched {
+  list_price?: never;
+  cost?: never;
+}
+
+export type MotorcycleDTO = MotorcycleOwnerDTO | MotorcycleNoCostDTO | MotorcycleStoreDTO;
+
+export interface MotorcycleDetailDTO {
+  bike: MotorcycleDTO;
+  events: MotorcycleEvent[];
+  model: Model | ModelStorekeeperDTO;
+}
+
+/** Installment computed row */
+export interface InstallmentRowStatus {
+  number: number;
+  due_date: string;
+  amount: number;
+  paid_toward: number;
+  remaining: number;
+  state: 'Paid' | 'Partial' | 'Due' | 'Overdue';
+}
+
+/** Role-masked Sale DTO */
+export interface SaleEnrichedBase {
+  id: string;
+  sale_no: string;
+  customer_id: string;
+  customer_name: string;
+  customer_phone: string;
+  motorcycle_id: string;
+  bike_vin: string;
+  bike_label: string;
+  bike_color: string;
+  bike_year: number;
+  bike_status: MotorcycleStatus;
+  sold_by: string;
+  sold_by_name: string;
+  list_price: number;
+  discount: number;
+  requested_discount?: number;
+  discount_reason?: string;
+  discount_approval_status: DiscountApprovalStatus;
+  discount_approved_by?: string;
+  discount_approved_by_name?: string;
+  discount_rejection_reason?: string;
+  final_price: number;
+  plan_type: SalePlanType;
+  installment_plan?: InstallmentPlan;
+  status: SaleStatus;
+  cancel_reason?: string;
+  cancelled_by?: string;
+  exchange_return_id?: string;
+  created_at: string;
+  completed_at?: string;
+  paid_amount: number;
+  balance_due: number;
+  has_overdue_installment: boolean;
+  installment_schedule_status: InstallmentRowStatus[];
+  warranty_id?: string;
+  return_id?: string;
+  has_approved_return: boolean;
+}
+
+export interface SaleWithCostDTO extends SaleEnrichedBase {
+  bike_cost_at_sale: number;
+  gross_profit: number;
+}
+
+export interface SaleWithoutCostDTO extends SaleEnrichedBase {
+  bike_cost_at_sale?: never;
+  gross_profit?: never;
+}
+
+export type SaleDTO = SaleWithCostDTO | SaleWithoutCostDTO;
+
+export interface PaymentEnrichedDTO extends Payment {
+  sale_no: string;
+  customer_id: string;
+  customer_name: string;
+  bike_vin: string;
+  bike_label: string;
+  received_by_name: string;
+  remaining_balance_after?: number;
+}
+
+/** Customer enriched */
+export interface CustomerListDTO extends Customer {
+  purchases_count: number;
+  balance_owed: number;
+  has_overdue: boolean;
+  purchased_vins: string[];
+}
+
+export interface CustomerDetailDTO {
+  customer: CustomerListDTO;
+  sales: SaleDTO[];
+  payments: PaymentEnrichedDTO[];
+  warranties: WarrantyEnrichedDTO[];
+}
+
+/** Warranty enriched */
+export interface WarrantyEnrichedDTO extends Warranty {
+  status: WarrantyStatus;
+  days_remaining: number;
+  sale_no: string;
+  bike_vin: string;
+  bike_label: string;
+  customer_name: string;
+  customer_phone: string;
+  return_no?: string;
+}
+
+/** Return DTOs */
+export interface ReturnFullDTO extends ReturnRecord {
+  sale_no: string;
+  bike_vin: string;
+  bike_label: string;
+  customer_name: string;
+  customer_phone: string;
+  requested_by_name: string;
+  approved_by_name?: string;
+  inspected_by_name?: string;
+  exchange_sale_no?: string;
+}
+
+export interface ReturnStorekeeperDTO {
+  id: string;
+  return_no: string;
+  motorcycle_id: string;
+  bike_vin: string;
+  bike_label: string;
+  bike_color: string;
+  condition: string;
+  reason: string;
+  status: ReturnStatus;
+  inspection_outcome?: 'In Stock' | 'Workshop';
+  inspection_note?: string;
+  inspected_at?: string;
+  created_at: string;
+}
+
+export type ReturnDTO = ReturnFullDTO | ReturnStorekeeperDTO;
+
+/** Purchasing DTOs */
+export interface SupplierListDTO extends Supplier {
+  po_count: number;
+  total_ordered: number;
+  total_paid: number;
+  balance_owed: number;
+}
+
+export interface POLineEnriched extends POLine {
+  model_name: string;
+  brand: string;
+  received_units: number;
+}
+
+export interface PurchaseOrderEnrichedDTO extends Omit<PurchaseOrder, 'lines'> {
+  supplier_name: string;
+  lines: POLineEnriched[];
+  total_amount: number;
+  paid_amount: number;
+  balance_owed: number;
+  total_units: number;
+  received_units: number;
+  linked_bikes: MotorcycleDTO[];
+  payments: SupplierPaymentEnrichedDTO[];
+}
+
+export interface SupplierPaymentEnrichedDTO extends SupplierPayment {
+  supplier_name: string;
+  po_number: string;
+  recorded_by_name: string;
+}
+
+export interface ReceivingBikeDTO {
+  id: string;
+  vin: string;
+  engine_no: string;
+  model_id: string;
+  brand: string;
+  model_name: string;
+  color: string;
+  year: number;
+  status: 'Ordered' | 'In Transit';
+  location: string;
+  condition_note?: string;
+  po_id?: string;
+  po_number?: string;
+  supplier_name?: string;
+  created_at: string;
+}
+
+export interface ExpenseEnrichedDTO extends Expense {
+  recorded_by_name: string;
+  voided_by_name?: string;
+}
+
+export interface LeadEnrichedDTO extends Lead {
+  bike_label?: string;
+  bike_status?: MotorcycleStatus;
+}
+
+export interface DashboardSummaryDTO {
+  bikes_sold: number;
+  revenue: number;
+  cash_collected: number;
+  gross_profit?: number; // masked if !canViewProfit
+  net_profit?: number; // masked if !canViewProfit
+  expenses: number;
+  outstanding_customer_balances: number;
+  overdue_installments_count: number;
+  supplier_balances_owed: number;
+  inventory_value_at_cost?: number; // masked if !canViewCost
+  pending_discount_approvals: number;
+  pending_return_approvals: number;
+  followups_due_count: number;
+  revenue_vs_cash_series: { period: string; revenue: number; cash: number }[];
+  best_selling_models: { model: string; units: number; revenue: number }[];
+  stock_by_status: { status: string; count: number }[];
+}
+
+export interface ReportDataDTO {
+  role: UserRole;
+  sales_rows?: SaleDTO[];
+  payments_rows?: PaymentEnrichedDTO[];
+  expenses_rows?: ExpenseEnrichedDTO[];
+  supplier_balances?: SupplierListDTO[];
+  stock_rows?: (MotorcycleDTO & { age_days: number })[];
+  best_sellers?: { model_id: string; model_name: string; units: number; revenue?: number; gross_profit?: number }[];
+  sales_by_employee?: { user_id: string; user_name: string; units: number; revenue: number; collected: number; gross_profit?: number }[];
+  summary: {
+    bikes_sold?: number;
+    revenue?: number;
+    cash_collected?: number;
+    gross_profit?: number;
+    net_profit?: number;
+    expenses_total?: number;
+    receivables_total?: number;
+    payables_total?: number;
+    inventory_value?: number;
+    stock_count?: number;
+  };
+}
+
+export interface ReturnApprovalEffects {
+  return_record: ReturnFullDTO;
+  bike_new_status: MotorcycleStatus;
+  refund_payment: PaymentEnrichedDTO;
+  voided_warranty?: WarrantyEnrichedDTO;
+}
+
+export type {
+  Attachment,
+  Customer,
+  Expense,
+  Lead,
+  Model,
+  Motorcycle,
+  MotorcycleEvent,
+  Payment,
+  PurchaseOrder,
+  ReturnRecord,
+  Sale,
+  Supplier,
+  SupplierPayment,
+  Warranty,
+  WarrantyClaim,
+};

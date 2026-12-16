@@ -1,0 +1,43 @@
+:root {
+  /* Core Palette */
+  --color-graphite-900: #0E1116;
+  --color-graphite-800: #171B22;
+  --color-graphite-700: #232933;
+
+  --color-surface: #F6F7F9;
+  --color-card: #FFFFFF;
+  --color-muted: #ECEEF2;
+  --color-border: #E2E6ED;
+  --color-input-border: #CBD2DF;
+
+  --color-text-primary: #111622;
+  --color-text-secondary: #475266;
+  --color-text-muted: #647084;
+
+  /* Brand Accent: Ember */
+  --color-ember: #F25C2A;
+  --color-ember-hover: #D94A1B;
+  --color-ember-tint: #FFF0EA;
+
+  /* Semantic Palette */
+  --color-success: #1F9D6B;
+  --color-success-tint: #EAF8F2;
+  --color-warning: #B77904;
+  --color-warning-tint: #FEF7E0;
+  --color-danger: #D6403B;
+  --color-danger-tint: #FDECEC;
+  --color-info: #2F6FDE;
+  --color-info-tint: #EEF4FD;
+
+  /* Radii */
+  --radius-card: 12px;
+  --radius-input: 8px;
+
+  /* Layered Shadows */
+  --shadow-card: 0 1px 2px rgba(14, 17, 22, 0.04), 0 4px 12px rgba(14, 17, 22, 0.03);
+  --shadow-elevated: 0 4px 12px rgba(14, 17, 22, 0.08), 0 12px 28px rgba(14, 17, 22, 0.06);
+  --shadow-modal: 0 12px 32px rgba(14, 17, 22, 0.16), 0 2px 8px rgba(14, 17, 22, 0.08);
+
+  /* Motion */
+  --ease-ornix: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
