@@ -12,7 +12,6 @@ export interface NavItemConfig {
     | 'UserPlus'
     | 'Users'
     | 'Receipt'
-    | 'PlusCircle'
     | 'CreditCard'
     | 'CheckSquare'
     | 'RotateCcw'
@@ -34,7 +33,6 @@ const ALL_NAV_ITEMS: Record<string, NavItemConfig> = {
   leads: { key: 'leads', label: 'Leads', to: '/portal/leads', icon: 'UserPlus' },
   customers: { key: 'customers', label: 'Customers', to: '/portal/customers', icon: 'Users' },
   sales: { key: 'sales', label: 'Sales', to: '/portal/sales', icon: 'Receipt' },
-  salesNew: { key: 'salesNew', label: 'New Sale', to: '/portal/sales/new', icon: 'PlusCircle' },
   mySales: { key: 'mySales', label: 'My Sales', to: '/portal/my-sales', icon: 'Receipt' },
   payments: { key: 'payments', label: 'Payments', to: '/portal/payments', icon: 'CreditCard' },
   approvals: { key: 'approvals', label: 'Approvals', to: '/portal/approvals', icon: 'CheckSquare' },
@@ -49,7 +47,7 @@ const ALL_NAV_ITEMS: Record<string, NavItemConfig> = {
   auditLog: { key: 'auditLog', label: 'Audit Log', to: '/portal/audit-log', icon: 'History' },
 };
 
-/** Exact role-scoped menus per Section 4.3 */
+/** Role-scoped sidebar menus (D16: New Sale reached via Sales / My Sales) */
 const MENU_KEYS_BY_ROLE: Record<UserRole, string[]> = {
   owner: [
     'dashboard',
@@ -58,7 +56,6 @@ const MENU_KEYS_BY_ROLE: Record<UserRole, string[]> = {
     'leads',
     'customers',
     'sales',
-    'salesNew',
     'payments',
     'approvals',
     'returns',
@@ -78,7 +75,6 @@ const MENU_KEYS_BY_ROLE: Record<UserRole, string[]> = {
     'leads',
     'customers',
     'sales',
-    'salesNew',
     'payments',
     'approvals',
     'returns',
@@ -88,7 +84,7 @@ const MENU_KEYS_BY_ROLE: Record<UserRole, string[]> = {
     'receiving',
     'reports',
   ],
-  sales: ['inventory', 'salesNew', 'customers', 'mySales'],
+  sales: ['inventory', 'customers', 'mySales'],
   cashier: ['payments', 'sales', 'inventory', 'suppliers', 'purchaseOrders', 'expenses', 'reports'],
   storekeeper: ['inventory', 'receiving', 'returns', 'reports'],
 };

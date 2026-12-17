@@ -1,6 +1,13 @@
 import { permissions } from '@/config/permissions';
 import type { ModelService, MotorcycleService } from '@/services/api';
-import type { Model, Motorcycle } from '@/types';
+import type {
+  InventoryModelLookupDTO,
+  InventoryPOLineLookupDTO,
+  InventoryPOLookupDTO,
+  InventorySupplierLookupDTO,
+  Model,
+  Motorcycle,
+} from '@/types';
 import { getDb, saveDb, ServiceError, simulateLatency } from '../store';
 import {
   appendAudit,
@@ -26,8 +33,23 @@ export const mockModelService: ModelService = {
     await simulateLatency(220, 380);
     assertPermission(permissions.canManageModels(actor.role));
     const db = getDb();
+    const duplicate = db.models.some(
+      (m) =>
+        m.brand.trim().toLowerCase() === input.brand.trim().toLowerCase() &&
+        m.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+    );
+    if (duplicate) {
+      throw new ServiceError('A model with this brand and model name already exists.', 409, '23505', 'name');
+    }
+    const bodyType = input.body_type ?? 'sport';
     const model: Model = {
-      ...input,
+      brand: input.brand.trim(),
+      name: input.name.trim(),
+      engine_cc: input.engine_cc,
+      body_type: bodyType,
+      default_price: input.default_price,
+      warranty_months: input.warranty_months,
+      photo: input.photo ?? `bike:${bodyType}:Ember Orange:side`,
       id: `mdl-${Date.now()}`,
       is_active: true,
       created_at: new Date().toISOString(),
@@ -86,10 +108,10 @@ export const mockModelService: ModelService = {
   async reactivate(actor, id, reason) {
     await simulateLatency(200, 340);
     assertPermission(permissions.canManageModels(actor.role));
-    if (!reason.trim()) throw new ServiceError('Reactivation reason is required.', 400);
     const db = getDb();
     const model = db.models.find((m) => m.id === id);
     if (!model) throw new ServiceError('Model not found.', 404);
+    const note = (reason ?? '').trim();
     model.is_active = true;
     model.deactivation_reason = undefined;
     appendAudit(db, actor, {
@@ -97,7 +119,7 @@ export const mockModelService: ModelService = {
       table: 'models',
       record_id: model.id,
       old_value: { is_active: false },
-      new_value: { is_active: true, reason: reason.trim() },
+      new_value: { is_active: true, ...(note ? { reason: note } : {}) },
     });
     saveDb(db);
     return { ...model };
@@ -148,6 +170,97 @@ export const mockMotorcycleService: MotorcycleService = {
 
     bikes.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     return bikes.map((b) => maskMotorcycleForRole(b, db, actor.role));
+  },
+
+  async listPaged(actor, params) {
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const all = await this.list(actor, params);
+
+    const sortBy = params?.sortBy ?? 'created_at';
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    all.sort((a, b) => {
+      const av = (a as unknown as Record<string, unknown>)[sortBy];
+      const bv = (b as unknown as Record<string, unknown>)[sortBy];
+      if (av === bv) return 0;
+      if (av === undefined || av === null) return 1;
+      if (bv === undefined || bv === null) return -1;
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      return String(av).localeCompare(String(bv)) * dir;
+    });
+
+    return {
+      items: all.slice(page * pageSize, (page + 1) * pageSize),
+      totalCount: all.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async getFilterOptions(actor) {
+    const bikes = await this.list(actor);
+    return {
+      brands: Array.from(new Set(bikes.map((b) => b.brand))).sort(),
+      locations: Array.from(new Set(bikes.map((b) => b.location))).sort(),
+      years: Array.from(new Set(bikes.map((b) => b.year))).sort((a, b) => b - a),
+    };
+  },
+
+  async getFormLookups(actor) {
+    await simulateLatency(120, 220);
+    const db = getDb();
+    const canSeePrices = permissions.canViewPrices(actor.role);
+    const canSeeCost = permissions.canViewCost(actor.role) || actor.role === 'cashier';
+
+    const models: InventoryModelLookupDTO[] = db.models
+      .filter((m) => m.is_active)
+      .map((m) => ({
+        id: m.id,
+        brand: m.brand,
+        name: m.name,
+        engine_cc: m.engine_cc,
+        warranty_months: m.warranty_months,
+        photo_path: m.photo,
+        is_active: m.is_active,
+        ...(canSeePrices ? { default_price: m.default_price } : {}),
+      }));
+
+    const suppliers: InventorySupplierLookupDTO[] = db.suppliers
+      .filter((s) => s.is_active)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        is_active: s.is_active,
+      }));
+
+    const purchaseOrders: InventoryPOLookupDTO[] = db.purchase_orders
+      .filter((po) => po.status !== 'Cancelled')
+      .map((po) => {
+        const sup = db.suppliers.find((s) => s.id === po.supplier_id);
+        return {
+          id: po.id,
+          po_number: po.po_number,
+          supplier_id: po.supplier_id,
+          supplier_name: sup?.name,
+          status: po.status,
+          order_date: po.ordered_at,
+        };
+      });
+
+    const poLines: InventoryPOLineLookupDTO[] = db.purchase_orders.flatMap((po) =>
+      po.lines.map((line) => ({
+        id: line.id,
+        po_id: po.id,
+        model_id: line.model_id,
+        quantity: line.quantity,
+        registered: db.motorcycles.filter(
+          (b) => b.po_id === po.id && b.model_id === line.model_id,
+        ).length,
+        ...(canSeeCost ? { unit_cost: line.unit_cost } : {}),
+      })),
+    );
+
+    return { models, suppliers, purchaseOrders, poLines };
   },
 
   async getById(actor, id) {
@@ -250,11 +363,15 @@ export const mockMotorcycleService: MotorcycleService = {
 
     if (patch.vin !== undefined) bike.vin = patch.vin.trim().toUpperCase();
     if (patch.engine_no !== undefined) bike.engine_no = patch.engine_no.trim().toUpperCase();
+    if (patch.model_id !== undefined) bike.model_id = patch.model_id;
     if (patch.color !== undefined) bike.color = patch.color.trim();
     if (patch.year !== undefined) bike.year = patch.year;
     if (patch.location !== undefined) bike.location = patch.location.trim();
+    if (patch.arrived_on !== undefined) bike.arrived_on = patch.arrived_on;
     if (patch.condition_note !== undefined) bike.condition_note = patch.condition_note.trim();
     if (patch.photos !== undefined) bike.photos = patch.photos;
+    if (patch.supplier_id !== undefined) bike.supplier_id = patch.supplier_id || undefined;
+    if (patch.po_id !== undefined) bike.po_id = patch.po_id || undefined;
 
     if (patch.list_price !== undefined) {
       assertPermission(permissions.canEditBikePrice(actor.role), 'Only Owner or Manager can edit prices.');

@@ -5,7 +5,15 @@ import {
   computeInstallmentStatus,
 } from '@/lib/finance';
 import type { CustomerService, LeadService } from '@/services/api';
-import type { Customer, CustomerListDTO, LeadEnrichedDTO, WarrantyEnrichedDTO } from '@/types';
+import type {
+  Customer,
+  CustomerListDTO,
+  LeadDetailDTO,
+  LeadEnrichedDTO,
+  LeadFollowUpDTO,
+  LeadStatusCountsDTO,
+  WarrantyEnrichedDTO,
+} from '@/types';
 import { getDb, saveDb, ServiceError, simulateLatency } from '../store';
 import { appendAudit, maskSaleForRole } from '../rules/masking';
 import { assertPermission } from '../rules/businessRules';
@@ -42,7 +50,23 @@ function enrichLead(lead: ReturnType<typeof getDb>['leads'][number], db: ReturnT
     ...lead,
     bike_label: model ? `${model.brand} ${model.name} (${bike?.color ?? ''})` : undefined,
     bike_status: bike?.status,
+    bike_vin: bike?.vin,
+    notes_text: lead.notes.map((n) => n.text).join('\n\n'),
   };
+}
+
+function buildMockFollowUps(lead: ReturnType<typeof getDb>['leads'][number]): LeadFollowUpDTO[] {
+  const items: LeadFollowUpDTO[] = [];
+  if (lead.follow_up_date) {
+    items.push({
+      id: `lfu-${lead.id}-next`,
+      lead_id: lead.id,
+      note: 'Scheduled follow-up',
+      due_date: lead.follow_up_date,
+      created_at: lead.created_at,
+    });
+  }
+  return items;
 }
 
 export const mockLeadService: LeadService = {
@@ -54,6 +78,150 @@ export const mockLeadService: LeadService = {
       .slice()
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
       .map((l) => enrichLead(l, db));
+  },
+
+  async listPaged(actor, params) {
+    await simulateLatency(180, 300);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    let list = db.leads.map((l) => enrichLead(l, db));
+    if (params?.status) {
+      list = list.filter((l) => l.status === params.status);
+    }
+    if (params?.search && params.search.trim()) {
+      const q = params.search.trim().toLowerCase();
+      list = list.filter(
+        (l) =>
+          l.name.toLowerCase().includes(q) ||
+          l.phone.toLowerCase().includes(q) ||
+          (l.email?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    list.sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name) * dir;
+      if (sortBy === 'source') return a.source.localeCompare(b.source) * dir;
+      if (sortBy === 'status') return a.status.localeCompare(b.status) * dir;
+      if (sortBy === 'follow_up_date') {
+        return (a.follow_up_date ?? '').localeCompare(b.follow_up_date ?? '') * dir;
+      }
+      return (new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    return {
+      items: list.slice(start, start + pageSize),
+      totalCount: list.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async getStatusCounts(actor) {
+    await simulateLatency(100, 180);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    const counts: LeadStatusCountsDTO = {
+      all: db.leads.length,
+      New: 0,
+      Contacted: 0,
+      Converted: 0,
+      Closed: 0,
+    };
+    for (const l of db.leads) {
+      counts[l.status] += 1;
+    }
+    return counts;
+  },
+
+  async getFollowUpsDue(actor, localToday) {
+    await simulateLatency(100, 180);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    return db.leads
+      .filter(
+        (l) =>
+          (l.status === 'New' || l.status === 'Contacted') &&
+          l.follow_up_date &&
+          l.follow_up_date <= localToday,
+      )
+      .sort((a, b) => (a.follow_up_date ?? '').localeCompare(b.follow_up_date ?? ''))
+      .map((l) => enrichLead(l, db));
+  },
+
+  async getById(actor, id): Promise<LeadDetailDTO | null> {
+    await simulateLatency(150, 260);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    const lead = db.leads.find((l) => l.id === id);
+    if (!lead) return null;
+    return {
+      ...enrichLead(lead, db),
+      follow_ups: buildMockFollowUps(lead),
+    };
+  },
+
+  async update(actor, id, patch) {
+    await simulateLatency(200, 320);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    const lead = db.leads.find((l) => l.id === id);
+    if (!lead) throw new ServiceError('Lead not found.', 404);
+    if (lead.status === 'Converted' || lead.status === 'Closed') {
+      throw new ServiceError('Closed or converted leads cannot be changed.', 400);
+    }
+    const oldSnap = { status: lead.status };
+    if (patch.status) {
+      lead.status = patch.status;
+    }
+    if (patch.notes !== undefined) {
+      const trimmed = patch.notes.trim();
+      lead.notes = trimmed
+        ? [{ id: `ln-${Date.now()}`, text: trimmed, author_name: actor.name, created_at: new Date().toISOString() }]
+        : [];
+    }
+    appendAudit(db, actor, {
+      action: 'UPDATE_LEAD',
+      table: 'leads',
+      record_id: lead.id,
+      old_value: oldSnap,
+      new_value: { status: lead.status, notes_updated: patch.notes !== undefined },
+    });
+    saveDb(db);
+    return enrichLead(lead, db);
+  },
+
+  async addFollowUp(actor, leadId, input) {
+    await simulateLatency(180, 280);
+    assertPermission(permissions.canManageLeads(actor.role));
+    const db = getDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) throw new ServiceError('Lead not found.', 404);
+    lead.follow_up_date = input.due_date;
+    saveDb(db);
+    return {
+      id: `lfu-${Date.now()}`,
+      lead_id: lead.id,
+      note: input.note.trim(),
+      due_date: input.due_date,
+      created_at: new Date().toISOString(),
+    };
+  },
+
+  async completeFollowUp(actor, _followUpId) {
+    await simulateLatency(150, 250);
+    assertPermission(permissions.canManageLeads(actor.role));
+    return {
+      id: _followUpId,
+      lead_id: '',
+      note: 'Completed',
+      due_date: new Date().toISOString().slice(0, 10),
+      done_at: new Date().toISOString(),
+      done_by_name: actor.name,
+      created_at: new Date().toISOString(),
+    };
   },
 
   async updateStatus(actor, id, status, followUpDate) {
@@ -180,6 +348,31 @@ export const mockCustomerService: CustomerService = {
     }
 
     return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  },
+
+  async listPaged(actor, params) {
+    await simulateLatency(180, 300);
+    assertPermission(permissions.canManageCustomers(actor.role));
+    const list = await this.list(actor, params?.search);
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    const sorted = list.slice().sort((a, b) => {
+      if (sortBy === 'full_name') return a.full_name.localeCompare(b.full_name) * dir;
+      if (sortBy === 'balance_owed') return (a.balance_owed - b.balance_owed) * dir;
+      if (sortBy === 'follow_up_date') {
+        return (a.follow_up_date ?? '').localeCompare(b.follow_up_date ?? '') * dir;
+      }
+      return (new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    return {
+      items: sorted.slice(start, start + pageSize),
+      totalCount: sorted.length,
+      page,
+      pageSize,
+    };
   },
 
   async getById(actor, id) {
@@ -327,6 +520,24 @@ export const mockCustomerService: CustomerService = {
     if (!customer) throw new ServiceError('Customer not found.', 404);
     const entry = customer.follow_up_history.find((f) => f.id === entryId);
     if (entry) entry.done = !entry.done;
+    saveDb(db);
+    const detail = await this.getById(actor, customerId);
+    if (!detail) throw new ServiceError('Customer not found.', 404);
+    return detail;
+  },
+
+  async completeFollowUp(actor, customerId, entryId) {
+    await simulateLatency(160, 260);
+    assertPermission(permissions.canManageCustomers(actor.role));
+    const db = getDb();
+    const customer = db.customers.find((c) => c.id === customerId);
+    if (!customer) throw new ServiceError('Customer not found.', 404);
+    const entry = customer.follow_up_history.find((f) => f.id === entryId);
+    if (entry) {
+      entry.done = true;
+      entry.done_at = new Date().toISOString();
+      entry.done_by_name = actor.name;
+    }
     saveDb(db);
     const detail = await this.getById(actor, customerId);
     if (!detail) throw new ServiceError('Customer not found.', 404);

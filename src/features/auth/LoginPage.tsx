@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -24,19 +24,21 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
-const DEMO_ACCOUNTS: { role: UserRole; email: string; password: string; hint: string }[] = [
-  { role: 'owner', email: 'owner@ornix.et', password: 'Ornix@Owner1', hint: 'Full access, profit, users, audit log' },
-  { role: 'manager', email: 'manager@ornix.et', password: 'Ornix@Manager1', hint: 'Operations, approvals, leads, no expenses/users' },
-  { role: 'sales', email: 'sales@ornix.et', password: 'Ornix@Sales1', hint: 'In-stock/reserved bikes, new sale, customers' },
-  { role: 'cashier', email: 'cashier@ornix.et', password: 'Ornix@Cashier1', hint: 'Payments, expenses, supplier pay, financials' },
-  { role: 'storekeeper', email: 'store@ornix.et', password: 'Ornix@Store1', hint: 'Inventory, receiving, return inspection (no prices)' },
+const DEMO_ACCOUNTS: { role: UserRole; email: string; hint: string }[] = [
+  { role: 'owner', email: 'owner@ornix.et', hint: 'Full access, profit, users, audit log' },
+  { role: 'manager', email: 'manager@ornix.et', hint: 'Operations, approvals, leads, no expenses/users' },
+  { role: 'sales', email: 'sales@ornix.et', hint: 'In-stock/reserved bikes, customers, my sales' },
+  { role: 'cashier', email: 'cashier@ornix.et', hint: 'Payments, expenses, supplier pay, financials' },
+  { role: 'storekeeper', email: 'store@ornix.et', hint: 'Inventory, receiving, return inspection (no prices)' },
 ];
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, initialized, setUser } = useAuth();
+  const { user, initialized, sessionExpiredMessage, setUser, clearSessionExpiredMessage } =
+    useAuth();
 
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -50,9 +52,12 @@ export default function LoginPage() {
     return <Navigate to={ROLE_LANDING_ROUTES[user.role]} replace />;
   }
 
+  const displayedError = error ?? sessionExpiredMessage;
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    clearSessionExpiredMessage();
     setLoading(true);
     try {
       const res = await services.auth.login(identifier, password);
@@ -127,12 +132,12 @@ export default function LoginPage() {
             </CardHeader>
 
             <CardContent>
-              {error && (
+              {displayedError && (
                 <div
                   role="alert"
                   className="mb-4 rounded-input border border-danger/30 bg-danger-tint px-3.5 py-2.5 text-sm font-medium text-danger"
                 >
-                  {error}
+                  {displayedError}
                 </div>
               )}
 
@@ -142,11 +147,14 @@ export default function LoginPage() {
                     <Label htmlFor="login-identifier">{strings.auth.emailOrUsername}</Label>
                     <Input
                       id="login-identifier"
-                      type="text"
-                      autoComplete="username"
-                      placeholder="owner@ornix.et"
+                      type="email"
+                      autoComplete="email"
+                      placeholder="staff@ornix.et"
                       value={identifier}
-                      onChange={(e) => setIdentifier(e.target.value)}
+                      onChange={(e) => {
+                        setIdentifier(e.target.value);
+                        if (sessionExpiredMessage) clearSessionExpiredMessage();
+                      }}
                       required
                     />
                   </div>
@@ -155,12 +163,16 @@ export default function LoginPage() {
                     <Label htmlFor="login-password">{strings.auth.password}</Label>
                     <div className="relative">
                       <Input
+                        ref={passwordInputRef}
                         id="login-password"
                         type={showPassword ? 'text' : 'password'}
                         autoComplete="current-password"
                         placeholder="Enter your password"
                         value={password}
-                        onChange={(e) => setPassword(e.target.value)}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (sessionExpiredMessage) clearSessionExpiredMessage();
+                        }}
                         className="pr-10"
                         required
                       />
@@ -254,9 +266,11 @@ export default function LoginPage() {
                   type="button"
                   onClick={() => {
                     setIdentifier(acc.email);
-                    setPassword(acc.password);
+                    setPassword('');
                     setError(null);
+                    clearSessionExpiredMessage();
                     setOtpPendingUser(null);
+                    passwordInputRef.current?.focus();
                   }}
                   className="flex w-full items-center justify-between gap-3 rounded-input border border-graphite-700 bg-graphite-800/80 px-3.5 py-2.5 text-left transition-colors hover:border-ember/60 hover:bg-graphite-700"
                 >

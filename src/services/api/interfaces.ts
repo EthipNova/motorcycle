@@ -2,16 +2,28 @@ import type { DatePeriodFilter } from '@/lib/finance';
 import type {
   Attachment,
   AuditLog,
+  BikeBodyType,
   Customer,
   CustomerDetailDTO,
   CustomerListDTO,
+  CustomerListResultDTO,
+  CustomerSortField,
   DashboardSummaryDTO,
   ExpenseCategory,
   ExpenseEnrichedDTO,
   InstallmentInterval,
+  InventoryFilterOptionsDTO,
+  InventoryFormLookupsDTO,
+  InventoryListResultDTO,
+  InventorySortField,
+  LeadDetailDTO,
   LeadEnrichedDTO,
+  LeadFollowUpDTO,
+  LeadListResultDTO,
+  LeadSortField,
   LeadSource,
   LeadStatus,
+  LeadStatusCountsDTO,
   Model,
   ModelStorekeeperDTO,
   MotorcycleDetailDTO,
@@ -39,11 +51,32 @@ import type {
   WarrantyEnrichedDTO,
 } from '@/types';
 
+export interface AuthSessionRestoreResult {
+  user: SafeUser | null;
+  sessionExpired?: boolean;
+  errorMessage?: string;
+}
+
+export type AuthSessionChangeReason =
+  | 'SIGNED_IN'
+  | 'SIGNED_OUT'
+  | 'TOKEN_REFRESHED'
+  | 'SESSION_EXPIRED'
+  | 'PROFILE_INVALID';
+
+export interface AuthSessionChangePayload {
+  reason: AuthSessionChangeReason;
+  user: SafeUser | null;
+  errorMessage?: string;
+}
+
 export interface AuthService {
   login(identifier: string, password: string): Promise<{ user: SafeUser; requiresOtp: boolean }>;
   verifyOtp(userId: string, otpCode: string): Promise<SafeUser>;
   logout(): Promise<void>;
   getCurrentUser(): Promise<SafeUser | null>;
+  restoreSession(): Promise<AuthSessionRestoreResult>;
+  onAuthStateChange(callback: (payload: AuthSessionChangePayload) => void): () => void;
   resetDemoData(): Promise<void>;
 }
 
@@ -74,7 +107,15 @@ export interface ModelService {
   list(actor: SafeUser): Promise<(Model | ModelStorekeeperDTO)[]>;
   create(
     actor: SafeUser,
-    input: Omit<Model, 'id' | 'created_at' | 'is_active'>,
+    input: {
+      brand: string;
+      name: string;
+      engine_cc: number;
+      default_price: number;
+      warranty_months: number;
+      body_type?: BikeBodyType;
+      photo?: string;
+    },
   ): Promise<Model>;
   update(
     actor: SafeUser,
@@ -82,7 +123,7 @@ export interface ModelService {
     patch: Partial<Omit<Model, 'id' | 'created_at'>>,
   ): Promise<Model>;
   deactivate(actor: SafeUser, id: string, reason: string): Promise<Model>;
-  reactivate(actor: SafeUser, id: string, reason: string): Promise<Model>;
+  reactivate(actor: SafeUser, id: string, reason?: string): Promise<Model>;
 }
 
 export interface MotorcycleService {
@@ -97,6 +138,23 @@ export interface MotorcycleService {
       search?: string;
     },
   ): Promise<MotorcycleDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      status?: MotorcycleStatus;
+      brand?: string;
+      modelId?: string;
+      location?: string;
+      year?: number;
+      search?: string;
+      sortBy?: InventorySortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<InventoryListResultDTO>;
+  getFilterOptions(actor: SafeUser): Promise<InventoryFilterOptionsDTO>;
+  getFormLookups(actor: SafeUser): Promise<InventoryFormLookupsDTO>;
   getById(actor: SafeUser, id: string): Promise<MotorcycleDetailDTO | null>;
   create(
     actor: SafeUser,
@@ -112,6 +170,7 @@ export interface MotorcycleService {
       po_id?: string;
       status: 'Ordered' | 'In Transit' | 'In Stock';
       location: string;
+      arrived_on?: string;
       condition_note?: string;
       show_on_website: boolean;
       photos?: string[];
@@ -123,11 +182,15 @@ export interface MotorcycleService {
     patch: {
       vin?: string;
       engine_no?: string;
+      model_id?: string;
       color?: string;
       year?: number;
       cost?: number;
       list_price?: number;
+      supplier_id?: string | null;
+      po_id?: string | null;
       location?: string;
+      arrived_on?: string;
       condition_note?: string;
       show_on_website?: boolean;
       photos?: string[];
@@ -148,6 +211,25 @@ export interface MotorcycleService {
 
 export interface LeadService {
   list(actor: SafeUser): Promise<LeadEnrichedDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      status?: LeadStatus;
+      search?: string;
+      sortBy?: LeadSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<LeadListResultDTO>;
+  getStatusCounts(actor: SafeUser): Promise<LeadStatusCountsDTO>;
+  getFollowUpsDue(actor: SafeUser, localToday: string): Promise<LeadEnrichedDTO[]>;
+  getById(actor: SafeUser, id: string): Promise<LeadDetailDTO | null>;
+  update(
+    actor: SafeUser,
+    id: string,
+    patch: { status?: 'New' | 'Contacted'; notes?: string },
+  ): Promise<LeadEnrichedDTO>;
   updateStatus(
     actor: SafeUser,
     id: string,
@@ -155,6 +237,12 @@ export interface LeadService {
     followUpDate?: string,
   ): Promise<LeadEnrichedDTO>;
   addNote(actor: SafeUser, id: string, text: string): Promise<LeadEnrichedDTO>;
+  addFollowUp(
+    actor: SafeUser,
+    leadId: string,
+    input: { note: string; due_date: string },
+  ): Promise<LeadFollowUpDTO>;
+  completeFollowUp(actor: SafeUser, followUpId: string): Promise<LeadFollowUpDTO>;
   close(actor: SafeUser, id: string, reason: string): Promise<LeadEnrichedDTO>;
   convertToCustomer(
     actor: SafeUser,
@@ -165,6 +253,16 @@ export interface LeadService {
 
 export interface CustomerService {
   list(actor: SafeUser, search?: string): Promise<CustomerListDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      search?: string;
+      sortBy?: CustomerSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<CustomerListResultDTO>;
   getById(actor: SafeUser, id: string): Promise<CustomerDetailDTO | null>;
   create(
     actor: SafeUser,
@@ -181,6 +279,11 @@ export interface CustomerService {
     input: { note: string; due_date?: string },
   ): Promise<CustomerDetailDTO>;
   toggleFollowUpDone(
+    actor: SafeUser,
+    customerId: string,
+    entryId: string,
+  ): Promise<CustomerDetailDTO>;
+  completeFollowUp(
     actor: SafeUser,
     customerId: string,
     entryId: string,

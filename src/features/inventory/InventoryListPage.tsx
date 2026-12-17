@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { Eye, Globe, Plus, Search, ShoppingBag } from 'lucide-react';
+import { appConfig } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate } from '@/lib/format';
-import type { MotorcycleDTO, MotorcycleStatus } from '@/types';
-import { useMotorcycles } from './hooks';
+import type { InventorySortField, MotorcycleDTO, MotorcycleStatus } from '@/types';
+import { useInventoryFilterOptions, useInventoryList } from './hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -23,6 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 const ALL_STATUSES: MotorcycleStatus[] = [
   'Ordered',
@@ -34,6 +36,17 @@ const ALL_STATUSES: MotorcycleStatus[] = [
   'Workshop',
 ];
 
+const SORT_COLUMN_MAP: Record<string, InventorySortField> = {
+  bike: 'brand',
+  color_year: 'year',
+  status: 'status',
+  location: 'location',
+  list_price: 'list_price',
+  arrived_on: 'arrived_on',
+};
+
+const PAGE_SIZE = 15;
+
 export default function InventoryListPage() {
   const actor = usePortalUser();
   const navigate = useNavigate();
@@ -43,49 +56,77 @@ export default function InventoryListPage() {
   const [brandFilter, setBrandFilter] = useState<string>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
+  const [pageIndex, setPageIndex] = useState(0);
+  const [sorting, setSorting] = useState<SortingState>([]);
 
+  const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
   const canSeePrices = permissions.canViewPrices(actor.role);
-  const canSeeCost = permissions.canViewCost(actor.role);
+  const canSeeCost = permissions.canViewInventoryCost(actor.role);
   const canSeeAllStatuses = permissions.canViewAllBikeStatuses(actor.role);
   const canStartSale = permissions.canCreateSale(actor.role);
 
-  const { data: bikes = [], isLoading, isError, refetch } = useMotorcycles();
+  const activeSort = sorting[0];
+  const sortBy = activeSort ? SORT_COLUMN_MAP[activeSort.id] ?? 'created_at' : 'created_at';
+  const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
 
-  const brands = useMemo(
-    () => Array.from(new Set(bikes.map((b) => b.brand))).sort(),
-    [bikes],
-  );
-  const locations = useMemo(
-    () => Array.from(new Set(bikes.map((b) => b.location))).sort(),
-    [bikes],
-  );
-  const years = useMemo(
-    () => Array.from(new Set(bikes.map((b) => b.year))).sort((a, b) => b - a),
-    [bikes],
-  );
+  const {
+    data: pagedResult,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useInventoryList({
+    status: statusFilter === 'all' ? undefined : (statusFilter as MotorcycleStatus),
+    brand: brandFilter === 'all' ? undefined : brandFilter,
+    location: locationFilter === 'all' ? undefined : locationFilter,
+    year: yearFilter === 'all' ? undefined : Number(yearFilter),
+    search: search.trim() || undefined,
+    sortBy,
+    sortDir,
+    page: pageIndex,
+    pageSize: PAGE_SIZE,
+  });
 
-  const filtered = useMemo(() => {
-    return bikes.filter((b) => {
-      if (statusFilter !== 'all' && b.status !== statusFilter) return false;
-      if (brandFilter !== 'all' && b.brand !== brandFilter) return false;
-      if (locationFilter !== 'all' && b.location !== locationFilter) return false;
-      if (yearFilter !== 'all' && String(b.year) !== yearFilter) return false;
-      if (search.trim()) {
-        const q = search.trim().toLowerCase();
-        return (
-          b.vin.toLowerCase().includes(q) ||
-          b.engine_no.toLowerCase().includes(q) ||
-          b.model_name.toLowerCase().includes(q) ||
-          b.brand.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [bikes, statusFilter, brandFilter, locationFilter, yearFilter, search]);
+  const { data: filterOptions } = useInventoryFilterOptions();
+
+  const bikes = pagedResult?.items ?? [];
+  const totalCount = pagedResult?.totalCount ?? 0;
+
+  const brands = useMemo(() => filterOptions?.brands ?? [], [filterOptions]);
+  const locations = useMemo(() => filterOptions?.locations ?? [], [filterOptions]);
+  const years = useMemo(() => filterOptions?.years ?? [], [filterOptions]);
 
   const statusOptions = canSeeAllStatuses
     ? ALL_STATUSES
     : (['In Stock', 'Reserved'] as MotorcycleStatus[]);
+
+  const renderStartSaleAction = (bikeId: string) => {
+    if (isSupabaseInventory) {
+      return (
+        <Tooltip delayDuration={120}>
+          <TooltipTrigger asChild>
+            <span tabIndex={0} className="inline-flex cursor-not-allowed">
+              <Button size="sm" disabled>
+                <ShoppingBag className="h-3.5 w-3.5" />
+                Start Sale
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>Sales is not connected to the database yet</TooltipContent>
+        </Tooltip>
+      );
+    }
+
+    return (
+      <Button
+        size="sm"
+        onClick={() => navigate(`/portal/sales/new?bikeId=${bikeId}`)}
+      >
+        <ShoppingBag className="h-3.5 w-3.5" />
+        Start Sale
+      </Button>
+    );
+  };
 
   const columns: ColumnDef<MotorcycleDTO, unknown>[] = [
     {
@@ -148,6 +189,7 @@ export default function InventoryListPage() {
           {
             id: 'cost',
             header: 'Cost',
+            enableSorting: false,
             cell: ({ row }: { row: { original: MotorcycleDTO } }) =>
               'cost' in row.original && row.original.cost !== undefined ? (
                 <Money amount={row.original.cost} className="text-muted-foreground" />
@@ -165,6 +207,7 @@ export default function InventoryListPage() {
     {
       id: 'website',
       header: 'Website',
+      enableSorting: false,
       cell: ({ row }) => (
         <span
           className={`inline-flex items-center gap-1 text-xs font-medium ${
@@ -179,6 +222,7 @@ export default function InventoryListPage() {
     {
       id: 'actions',
       header: 'Action',
+      enableSorting: false,
       cell: ({ row }) => (
         <div
           className="flex items-center gap-2"
@@ -192,15 +236,7 @@ export default function InventoryListPage() {
             <Eye className="h-3.5 w-3.5" />
             View
           </Button>
-          {canStartSale && row.original.status === 'In Stock' && (
-            <Button
-              size="sm"
-              onClick={() => navigate(`/portal/sales/new?bikeId=${row.original.id}`)}
-            >
-              <ShoppingBag className="h-3.5 w-3.5" />
-              Start Sale
-            </Button>
-          )}
+          {canStartSale && row.original.status === 'In Stock' && renderStartSaleAction(row.original.id)}
         </div>
       ),
     },
@@ -233,14 +269,23 @@ export default function InventoryListPage() {
           <div className="relative lg:col-span-2">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search VIN, engine no., brand, or model..."
+              placeholder="Search by VIN or engine number..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPageIndex(0);
+              }}
               className="pl-9"
             />
           </div>
 
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v);
+              setPageIndex(0);
+            }}
+          >
             <SelectTrigger aria-label="Filter by status">
               <SelectValue placeholder="All statuses" />
             </SelectTrigger>
@@ -254,7 +299,13 @@ export default function InventoryListPage() {
             </SelectContent>
           </Select>
 
-          <Select value={brandFilter} onValueChange={setBrandFilter}>
+          <Select
+            value={brandFilter}
+            onValueChange={(v) => {
+              setBrandFilter(v);
+              setPageIndex(0);
+            }}
+          >
             <SelectTrigger aria-label="Filter by brand">
               <SelectValue placeholder="All brands" />
             </SelectTrigger>
@@ -269,7 +320,13 @@ export default function InventoryListPage() {
           </Select>
 
           <div className="flex gap-2">
-            <Select value={locationFilter} onValueChange={setLocationFilter}>
+            <Select
+              value={locationFilter}
+              onValueChange={(v) => {
+                setLocationFilter(v);
+                setPageIndex(0);
+              }}
+            >
               <SelectTrigger aria-label="Filter by location">
                 <SelectValue placeholder="Location" />
               </SelectTrigger>
@@ -283,7 +340,13 @@ export default function InventoryListPage() {
               </SelectContent>
             </Select>
 
-            <Select value={yearFilter} onValueChange={setYearFilter}>
+            <Select
+              value={yearFilter}
+              onValueChange={(v) => {
+                setYearFilter(v);
+                setPageIndex(0);
+              }}
+            >
               <SelectTrigger aria-label="Filter by year" className="w-[100px]">
                 <SelectValue placeholder="Year" />
               </SelectTrigger>
@@ -302,11 +365,25 @@ export default function InventoryListPage() {
 
       <DataTable
         columns={columns}
-        data={filtered}
+        data={bikes}
         isLoading={isLoading}
         isError={isError}
+        errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
         onRowClick={(row) => navigate(`/portal/inventory/${row.id}`)}
+        pageSize={PAGE_SIZE}
+        serverPagination={{
+          pageIndex,
+          totalCount,
+          onPageChange: setPageIndex,
+        }}
+        serverSorting={{
+          sorting,
+          onSortingChange: (nextSorting) => {
+            setSorting(nextSorting);
+            setPageIndex(0);
+          },
+        }}
         emptyTitle="No motorcycles match your filters"
         emptyAction={
           <Button
@@ -317,6 +394,8 @@ export default function InventoryListPage() {
               setBrandFilter('all');
               setLocationFilter('all');
               setYearFilter('all');
+              setSorting([]);
+              setPageIndex(0);
             }}
           >
             Clear Filters
@@ -354,14 +433,7 @@ export default function InventoryListPage() {
                 </span>
               )}
               <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                {canStartSale && b.status === 'In Stock' && (
-                  <Button
-                    size="sm"
-                    onClick={() => navigate(`/portal/sales/new?bikeId=${b.id}`)}
-                  >
-                    Start Sale
-                  </Button>
-                )}
+                {canStartSale && b.status === 'In Stock' && renderStartSaleAction(b.id)}
               </div>
             </div>
           </Card>

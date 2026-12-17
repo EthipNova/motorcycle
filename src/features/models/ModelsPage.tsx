@@ -3,8 +3,12 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Ban, Edit, Plus, RotateCcw, Search } from 'lucide-react';
+import { Ban, Edit, Plus, RotateCcw, Search, Upload } from 'lucide-react';
+import { toast } from 'sonner';
+import { appConfig } from '@/config/app';
 import { majorToMinor, minorToMajor } from '@/lib/format';
+import { ServiceError } from '@/services/mock/store';
+import { buildUpdateModelChanges } from '@/services/supabase/modelsMapper';
 import type { BikeBodyType, Model } from '@/types';
 import { useModelMutations, useModels } from '@/features/inventory/hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
@@ -35,8 +39,8 @@ import {
 } from '@/components/ui/select';
 
 const modelSchema = z.object({
-  brand: z.string().min(2, 'Brand is required'),
-  name: z.string().min(2, 'Model name is required'),
+  brand: z.string().trim().min(2, 'Brand is required'),
+  name: z.string().trim().min(2, 'Model name is required'),
   engine_cc: z.coerce.number().int().min(50, 'Minimum 50cc').max(2500, 'Maximum 2500cc'),
   body_type: z.enum(['sport', 'naked', 'adventure', 'cruiser', 'commuter']),
   default_price_major: z.coerce.number().positive('Default price must be positive'),
@@ -47,14 +51,19 @@ const modelSchema = z.object({
 type ModelFormValues = z.infer<typeof modelSchema>;
 
 export default function ModelsPage() {
-  const { data: modelsData, isLoading, isError, refetch } = useModels();
+  const isSupabaseModels = appConfig.dataSources.models === 'supabase';
+  const { data: modelsData, isLoading, isError, error, refetch } = useModels();
   const { createModel, updateModel, deactivateModel, reactivateModel } = useModelMutations();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [formOpen, setFormOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<Model | null>(null);
-  const [toggleTarget, setToggleTarget] = useState<{ model: Model; action: 'deactivate' | 'reactivate' } | null>(null);
+  const [formServerError, setFormServerError] = useState<string | null>(null);
+  const [toggleTarget, setToggleTarget] = useState<{
+    model: Model;
+    action: 'deactivate' | 'reactivate';
+  } | null>(null);
 
   const models = (modelsData ?? []) as Model[];
 
@@ -89,6 +98,7 @@ export default function ModelsPage() {
 
   const openCreate = () => {
     setEditingModel(null);
+    setFormServerError(null);
     form.reset({
       brand: '',
       name: '',
@@ -103,6 +113,7 @@ export default function ModelsPage() {
 
   const openEdit = (m: Model) => {
     setEditingModel(m);
+    setFormServerError(null);
     const parts = m.photo.startsWith('bike:') ? m.photo.split(':') : [];
     form.reset({
       brand: m.brand,
@@ -117,22 +128,60 @@ export default function ModelsPage() {
   };
 
   const handleSubmit = form.handleSubmit(async (values) => {
-    const payload = {
+    setFormServerError(null);
+
+    const basePayload = {
       brand: values.brand.trim(),
       name: values.name.trim(),
       engine_cc: values.engine_cc,
-      body_type: values.body_type as BikeBodyType,
       default_price: majorToMinor(values.default_price_major),
       warranty_months: values.warranty_months,
-      photo: `bike:${values.body_type}:${values.color_preview}:side`,
     };
-    if (editingModel) {
-      await updateModel.mutateAsync({ id: editingModel.id, patch: payload });
-    } else {
-      await createModel.mutateAsync(payload);
+
+    try {
+      if (editingModel) {
+        if (isSupabaseModels) {
+          const minimalChanges = buildUpdateModelChanges(editingModel, basePayload);
+          if (Object.keys(minimalChanges).length === 0) {
+            toast.info('No changes to save.');
+            setFormOpen(false);
+            return;
+          }
+          await updateModel.mutateAsync({ id: editingModel.id, patch: minimalChanges });
+        } else {
+          await updateModel.mutateAsync({
+            id: editingModel.id,
+            patch: {
+              ...basePayload,
+              body_type: values.body_type as BikeBodyType,
+              photo: `bike:${values.body_type}:${values.color_preview}:side`,
+            },
+          });
+        }
+      } else if (isSupabaseModels) {
+        await createModel.mutateAsync(basePayload);
+      } else {
+        await createModel.mutateAsync({
+          ...basePayload,
+          body_type: values.body_type as BikeBodyType,
+          photo: `bike:${values.body_type}:${values.color_preview}:side`,
+        });
+      }
+      setFormOpen(false);
+    } catch (err) {
+      if (err instanceof ServiceError && (err.code === '23505' || err.field === 'name')) {
+        form.setError('name', { type: 'server', message: err.message });
+        setFormServerError(err.message);
+        return;
+      }
+      setFormServerError(
+        err instanceof Error ? err.message : 'Unable to save model. Please try again.',
+      );
     }
-    setFormOpen(false);
   });
+
+  const formatModelSpecSubtitle = (m: Model) =>
+    m.photo.startsWith('bike:') ? `${m.body_type} · ${m.engine_cc} cc` : `${m.engine_cc} cc`;
 
   const columns: ColumnDef<Model, unknown>[] = [
     {
@@ -152,7 +201,7 @@ export default function ModelsPage() {
               {row.original.brand} {row.original.name}
             </p>
             <p className="text-xs capitalize text-muted-foreground">
-              {row.original.body_type} · {row.original.engine_cc} cc
+              {formatModelSpecSubtitle(row.original)}
             </p>
           </div>
         </div>
@@ -175,7 +224,10 @@ export default function ModelsPage() {
         <div className="space-y-1">
           <StatusBadge status={row.original.is_active ? 'Active' : 'Deactivated'} />
           {!row.original.is_active && row.original.deactivation_reason && (
-            <p className="max-w-[200px] truncate text-[11px] text-muted-foreground" title={row.original.deactivation_reason}>
+            <p
+              className="max-w-[220px] truncate text-[11px] text-muted-foreground"
+              title={row.original.deactivation_reason}
+            >
               {row.original.deactivation_reason}
             </p>
           )}
@@ -261,6 +313,7 @@ export default function ModelsPage() {
         data={filtered}
         isLoading={isLoading}
         isError={isError}
+        errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
         emptyTitle="No models match your filter"
         renderMobileCard={(m) => (
@@ -275,8 +328,13 @@ export default function ModelsPage() {
                   <StatusBadge status={m.is_active ? 'Active' : 'Deactivated'} />
                 </div>
                 <p className="text-xs text-muted-foreground capitalize">
-                  {m.body_type} · {m.engine_cc} cc · {m.warranty_months}m warranty
+                  {formatModelSpecSubtitle(m)} · {m.warranty_months}m warranty
                 </p>
+                {!m.is_active && m.deactivation_reason && (
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Reason: {m.deactivation_reason}
+                  </p>
+                )}
                 <p className="mt-1 text-sm font-semibold">
                   <Money amount={m.default_price} />
                 </p>
@@ -305,7 +363,13 @@ export default function ModelsPage() {
       />
 
       {/* Create / Edit Dialog */}
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog
+        open={formOpen}
+        onOpenChange={(open) => {
+          if (!open) setFormServerError(null);
+          setFormOpen(open);
+        }}
+      >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{editingModel ? 'Edit Model' : 'New Motorcycle Model'}</DialogTitle>
@@ -314,49 +378,89 @@ export default function ModelsPage() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4">
+            {formServerError && (
+              <div
+                role="alert"
+                className="rounded-input border border-danger/30 bg-danger-tint px-3 py-2 text-xs font-medium text-danger"
+              >
+                {formServerError}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="m-brand">Brand</Label>
-                <Input id="m-brand" aria-invalid={Boolean(form.formState.errors.brand)} {...form.register('brand')} placeholder="Veloce" />
+                <Input
+                  id="m-brand"
+                  aria-invalid={Boolean(form.formState.errors.brand)}
+                  {...form.register('brand')}
+                  placeholder="Veloce"
+                />
                 {form.formState.errors.brand && (
-                  <p role="alert" className="text-xs text-danger">{form.formState.errors.brand.message}</p>
+                  <p role="alert" className="text-xs text-danger">
+                    {form.formState.errors.brand.message}
+                  </p>
                 )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="m-name">Model Name</Label>
-                <Input id="m-name" aria-invalid={Boolean(form.formState.errors.name)} {...form.register('name')} placeholder="Apex 250R" />
+                <Input
+                  id="m-name"
+                  aria-invalid={Boolean(form.formState.errors.name)}
+                  {...form.register('name')}
+                  placeholder="Apex 250R"
+                />
                 {form.formState.errors.name && (
-                  <p role="alert" className="text-xs text-danger">{form.formState.errors.name.message}</p>
+                  <p role="alert" className="text-xs text-danger">
+                    {form.formState.errors.name.message}
+                  </p>
                 )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="m-cc">Engine (cc)</Label>
-                <Input id="m-cc" type="number" aria-invalid={Boolean(form.formState.errors.engine_cc)} {...form.register('engine_cc')} />
+                <Input
+                  id="m-cc"
+                  type="number"
+                  aria-invalid={Boolean(form.formState.errors.engine_cc)}
+                  {...form.register('engine_cc')}
+                />
                 {form.formState.errors.engine_cc && (
-                  <p role="alert" className="text-xs text-danger">{form.formState.errors.engine_cc.message}</p>
+                  <p role="alert" className="text-xs text-danger">
+                    {form.formState.errors.engine_cc.message}
+                  </p>
                 )}
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="m-body">Body Type</Label>
-                <Select
-                  value={form.watch('body_type')}
-                  onValueChange={(val) => form.setValue('body_type', val as BikeBodyType)}
-                >
-                  <SelectTrigger id="m-body">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(['sport', 'naked', 'adventure', 'cruiser', 'commuter'] as const).map((bt) => (
-                      <SelectItem key={bt} value={bt} className="capitalize">
-                        {bt}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              {!isSupabaseModels && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="m-body">Body Type</Label>
+                  <Select
+                    value={form.watch('body_type')}
+                    onValueChange={(val) => form.setValue('body_type', val as BikeBodyType)}
+                  >
+                    <SelectTrigger id="m-body">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(['sport', 'naked', 'adventure', 'cruiser', 'commuter'] as const).map(
+                        (bt) => (
+                          <SelectItem key={bt} value={bt} className="capitalize">
+                            {bt}
+                          </SelectItem>
+                        ),
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="m-price">Default List Price (ETB)</Label>
-                <Input id="m-price" type="number" step="100" {...form.register('default_price_major')} />
+                <Input
+                  id="m-price"
+                  type="number"
+                  step="100"
+                  aria-invalid={Boolean(form.formState.errors.default_price_major)}
+                  {...form.register('default_price_major')}
+                />
                 {form.formState.errors.default_price_major && (
                   <p role="alert" className="text-xs text-danger">
                     {form.formState.errors.default_price_major.message}
@@ -365,7 +469,12 @@ export default function ModelsPage() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="m-warranty">Warranty (Months)</Label>
-                <Input id="m-warranty" type="number" {...form.register('warranty_months')} />
+                <Input
+                  id="m-warranty"
+                  type="number"
+                  aria-invalid={Boolean(form.formState.errors.warranty_months)}
+                  {...form.register('warranty_months')}
+                />
                 {form.formState.errors.warranty_months && (
                   <p role="alert" className="text-xs text-danger">
                     {form.formState.errors.warranty_months.message}
@@ -374,39 +483,58 @@ export default function ModelsPage() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="m-preview-color">Catalog Preview Color</Label>
-              <Select
-                value={form.watch('color_preview')}
-                onValueChange={(val) => form.setValue('color_preview', val)}
-              >
-                <SelectTrigger id="m-preview-color">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {[
-                    'Ember Orange',
-                    'Matte Graphite',
-                    'Crimson Red',
-                    'Pearl White',
-                    'Midnight Blue',
-                    'Forest Green',
-                    'Desert Sand',
-                    'Silver Metallic',
-                  ].map((c) => (
-                    <SelectItem key={c} value={c}>
-                      {c}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {!isSupabaseModels && (
+              <div className="space-y-1.5">
+                <Label htmlFor="m-preview-color">Catalog Preview Color</Label>
+                <Select
+                  value={form.watch('color_preview')}
+                  onValueChange={(val) => form.setValue('color_preview', val)}
+                >
+                  <SelectTrigger id="m-preview-color">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[
+                      'Ember Orange',
+                      'Matte Graphite',
+                      'Crimson Red',
+                      'Pearl White',
+                      'Midnight Blue',
+                      'Forest Green',
+                      'Desert Sand',
+                      'Silver Metallic',
+                    ].map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
-            <div className="overflow-hidden rounded-input border border-border h-32">
-              <BikeIllustration
-                bodyType={form.watch('body_type')}
-                color={form.watch('color_preview')}
-              />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label>Model Photo</Label>
+                {isSupabaseModels && (
+                  <Button type="button" size="sm" variant="outline" disabled>
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload Photo
+                  </Button>
+                )}
+              </div>
+              {isSupabaseModels && (
+                <p className="text-xs text-muted-foreground">
+                  File uploads are not connected yet
+                </p>
+              )}
+              <div className="overflow-hidden rounded-input border border-border h-32">
+                <BikeIllustration
+                  photo={editingModel?.photo}
+                  bodyType={form.watch('body_type')}
+                  color={form.watch('color_preview')}
+                />
+              </div>
             </div>
 
             <DialogFooter>
@@ -438,15 +566,21 @@ export default function ModelsPage() {
             ? 'Deactivated models remain on existing bikes and sales but cannot be selected for new purchases.'
             : 'Reactivating makes this model selectable for new inventory and purchase orders.'
         }
-        confirmLabel={toggleTarget?.action === 'deactivate' ? 'Deactivate Model' : 'Reactivate Model'}
+        confirmLabel={
+          toggleTarget?.action === 'deactivate' ? 'Deactivate Model' : 'Reactivate Model'
+        }
         confirmVariant={toggleTarget?.action === 'deactivate' ? 'destructive' : 'default'}
+        reasonRequired={toggleTarget?.action === 'deactivate' || !isSupabaseModels}
         isLoading={deactivateModel.isPending || reactivateModel.isPending}
         onConfirm={async (reason) => {
           if (!toggleTarget) return;
           if (toggleTarget.action === 'deactivate') {
             await deactivateModel.mutateAsync({ id: toggleTarget.model.id, reason });
           } else {
-            await reactivateModel.mutateAsync({ id: toggleTarget.model.id, reason });
+            await reactivateModel.mutateAsync({
+              id: toggleTarget.model.id,
+              reason: reason || undefined,
+            });
           }
           setToggleTarget(null);
         }}

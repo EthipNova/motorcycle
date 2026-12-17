@@ -4,7 +4,7 @@ import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate, formatMoney, minorToMajor } from '@/lib/format';
 import type { ExcelSheetInput } from '@/lib/export';
-import { services } from '@/services';
+import { listMockModelsForMockModules, services } from '@/services';
 import type { Model } from '@/types';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -52,8 +52,8 @@ export default function ReportsPage() {
   });
 
   const { data: models = [] } = useQuery({
-    queryKey: ['models', actor.id],
-    queryFn: () => services.models.list(actor),
+    queryKey: ['mock-models', actor.id, actor.role],
+    queryFn: () => listMockModelsForMockModules(actor),
   });
 
   const { data: reps = [] } = useQuery({

@@ -164,6 +164,8 @@ export interface FollowUpEntry {
   note: string;
   due_date?: string;
   done: boolean;
+  done_at?: string;
+  done_by_name?: string;
   created_by: string;
   created_at: string;
 }

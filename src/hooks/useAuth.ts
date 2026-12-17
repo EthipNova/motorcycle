@@ -5,17 +5,21 @@ import type { SafeUser } from '@/types';
 export function useAuth() {
   const user = useAuthStore((s) => s.user);
   const initialized = useAuthStore((s) => s.initialized);
+  const sessionExpiredMessage = useAuthStore((s) => s.sessionExpiredMessage);
   const setUser = useAuthStore((s) => s.setUser);
+  const clearSessionExpiredMessage = useAuthStore((s) => s.clearSessionExpiredMessage);
   const logout = useAuthStore((s) => s.logout);
 
   return {
     user,
     initialized,
+    sessionExpiredMessage,
     isAuthenticated: Boolean(user),
     role: user?.role,
     roleLabel: user ? ROLE_LABELS[user.role] : undefined,
     landingRoute: user ? ROLE_LANDING_ROUTES[user.role] : '/portal/login',
     setUser,
+    clearSessionExpiredMessage,
     logout,
     permissions,
   };

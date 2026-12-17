@@ -7,10 +7,14 @@ const SESSION_KEY = 'ornix_auth_session_v1';
 
 export class ServiceError extends Error {
   public readonly status: number;
-  constructor(message: string, status = 400) {
+  public readonly code?: string;
+  public readonly field?: string;
+  constructor(message: string, status = 400, code?: string, field?: string) {
     super(message);
     this.name = 'ServiceError';
     this.status = status;
+    this.code = code;
+    this.field = field;
   }
 }
 

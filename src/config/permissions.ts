@@ -81,6 +81,13 @@ export const permissions = {
     if (role === 'manager') return appConfig.managerCanSeeProfit;
     return false;
   },
+  /** Per-bike cost in Inventory: visible to Owner & Manager in Supabase mode; follows canViewCost in mock rollback */
+  canViewInventoryCost(role: UserRole): boolean {
+    if (appConfig.dataSources.inventory === 'supabase') {
+      return role === 'owner' || role === 'manager';
+    }
+    return this.canViewCost(role);
+  },
   canViewProfit(role: UserRole): boolean {
     if (role === 'owner') return true;
     if (role === 'manager') return appConfig.managerCanSeeProfit;
@@ -107,8 +114,9 @@ export const permissions = {
   canReceiveBikes(role: UserRole): boolean {
     return role === 'owner' || role === 'manager' || role === 'storekeeper';
   },
+  /** Centralized sale-creation permission driving both Sales/My Sales CTAs and /portal/sales/new guard */
   canCreateSale(role: UserRole): boolean {
-    return role === 'owner' || role === 'manager' || role === 'sales';
+    return canAccessRoute(role, 'salesNew');
   },
   canApplyDirectDiscount(role: UserRole): boolean {
     return role === 'owner' || role === 'manager';

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { appConfig } from '@/config/app';
 import { ServiceError } from '@/services/mock/store';
 import ForbiddenPage from '@/features/auth/ForbiddenPage';
 import {
@@ -47,6 +48,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 export default function BikeDetailPage() {
   const { id } = useParams();
@@ -62,12 +64,14 @@ export default function BikeDetailPage() {
   const [statusNote, setStatusNote] = useState('');
 
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editVinError, setEditVinError] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({
     vin: '',
     engine_no: '',
     color: '',
     year: 2026,
     location: '',
+    arrived_on: '',
     condition_note: '',
     list_price_major: 0,
     cost_major: 0,
@@ -87,7 +91,20 @@ export default function BikeDetailPage() {
   if (error instanceof ServiceError && error.status === 403) {
     return <ForbiddenPage />;
   }
-  if (isError || !data) {
+  if (isError) {
+    return (
+      <ErrorState
+        title="Unable to load motorcycle"
+        message={
+          error instanceof Error
+            ? error.message
+            : 'Unable to load this motorcycle record right now.'
+        }
+        onRetry={() => refetch()}
+      />
+    );
+  }
+  if (!data) {
     return (
       <ErrorState
         title="Motorcycle not found"
@@ -98,22 +115,29 @@ export default function BikeDetailPage() {
   }
 
   const { bike, events, model } = data;
+  const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
+  const isStorekeeper = actor.role === 'storekeeper';
   const canEdit = permissions.canEditInventory(actor.role);
   const canEditPrice = permissions.canEditBikePrice(actor.role);
   const canSeePrices = permissions.canViewPrices(actor.role);
-  const canSeeCost = permissions.canViewCost(actor.role);
+  const canSeeCost = permissions.canViewInventoryCost(actor.role);
   const canToggleWeb = permissions.canToggleWebsite(actor.role);
   const canCreateSale = permissions.canCreateSale(actor.role);
 
-  const transitionOptions = getStatusTransitionOptions(bike.status);
+  const transitionOptions = getStatusTransitionOptions(
+    bike.status,
+    isSupabaseInventory ? 'supabase' : 'mock',
+  );
 
   const openEditModal = () => {
+    setEditVinError(null);
     setEditForm({
       vin: bike.vin,
       engine_no: bike.engine_no,
       color: bike.color,
       year: bike.year,
       location: bike.location,
+      arrived_on: bike.arrived_on ?? '',
       condition_note: bike.condition_note ?? '',
       list_price_major:
         'list_price' in bike && bike.list_price !== undefined ? minorToMajor(bike.list_price) : 0,
@@ -124,20 +148,54 @@ export default function BikeDetailPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateBike.mutateAsync({
-      id: bike.id,
-      patch: {
-        vin: editForm.vin,
-        engine_no: editForm.engine_no,
-        color: editForm.color,
-        year: editForm.year,
-        location: editForm.location,
-        condition_note: editForm.condition_note,
-        ...(canEditPrice ? { list_price: majorToMinor(editForm.list_price_major) } : {}),
-        ...(canSeeCost ? { cost: majorToMinor(editForm.cost_major) } : {}),
-      },
-    });
-    setEditModalOpen(false);
+    setEditVinError(null);
+
+    const patch: Parameters<typeof updateBike.mutateAsync>[0]['patch'] = {};
+    const nextEngineNo = editForm.engine_no.trim().toUpperCase();
+    const nextColor = editForm.color.trim();
+    const nextLocation = editForm.location.trim();
+    const nextCondition = editForm.condition_note.trim();
+
+    if (nextEngineNo !== bike.engine_no) patch.engine_no = nextEngineNo;
+    if (nextColor !== bike.color) patch.color = nextColor;
+    if (editForm.year !== bike.year) patch.year = editForm.year;
+    if (nextLocation !== bike.location) patch.location = nextLocation;
+    if (nextCondition !== (bike.condition_note ?? '')) {
+      patch.condition_note = nextCondition;
+    }
+
+    if (!isStorekeeper) {
+      const nextVin = editForm.vin.trim().toUpperCase();
+      if (nextVin !== bike.vin) patch.vin = nextVin;
+      if (editForm.arrived_on !== (bike.arrived_on ?? '')) {
+        patch.arrived_on = editForm.arrived_on;
+      }
+      if (canEditPrice) {
+        const currentPrice =
+          'list_price' in bike && bike.list_price !== undefined ? bike.list_price : undefined;
+        const nextPriceMinor = majorToMinor(editForm.list_price_major);
+        if (nextPriceMinor !== currentPrice) patch.list_price = nextPriceMinor;
+      }
+      if (canSeeCost) {
+        const currentCost = 'cost' in bike && bike.cost !== undefined ? bike.cost : undefined;
+        const nextCostMinor = majorToMinor(editForm.cost_major);
+        if (nextCostMinor !== currentCost) patch.cost = nextCostMinor;
+      }
+    }
+
+    if (Object.keys(patch).length === 0) {
+      setEditModalOpen(false);
+      return;
+    }
+
+    try {
+      await updateBike.mutateAsync({ id: bike.id, patch });
+      setEditModalOpen(false);
+    } catch (err) {
+      if (err instanceof ServiceError && err.field === 'vin') {
+        setEditVinError(err.message);
+      }
+    }
   };
 
   const handleStatusSubmit = async (e: React.FormEvent) => {
@@ -192,10 +250,24 @@ export default function BikeDetailPage() {
               </Button>
             )}
             {canCreateSale && bike.status === 'In Stock' && (
-              <Button onClick={() => navigate(`/portal/sales/new?bikeId=${bike.id}`)}>
-                <ShoppingBag className="h-4 w-4" />
-                Start Sale
-              </Button>
+              isSupabaseInventory ? (
+                <Tooltip delayDuration={120}>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                      <Button disabled>
+                        <ShoppingBag className="h-4 w-4" />
+                        Start Sale
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>Sales is not connected to the database yet</TooltipContent>
+                </Tooltip>
+              ) : (
+                <Button onClick={() => navigate(`/portal/sales/new?bikeId=${bike.id}`)}>
+                  <ShoppingBag className="h-4 w-4" />
+                  Start Sale
+                </Button>
+              )
             )}
             {canEdit && (
               <>
@@ -396,27 +468,48 @@ export default function BikeDetailPage() {
 
         <TabsContent value="documents" className="space-y-4">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Photos & Documents</CardTitle>
+            <CardHeader className="flex flex-row items-center justify-between gap-3">
+              <div>
+                <CardTitle>Photos & Documents</CardTitle>
+                {isSupabaseInventory && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    File uploads are not connected yet
+                  </p>
+                )}
+              </div>
               {canEdit && (
                 <div className="flex items-center gap-2">
-                  <Label
-                    htmlFor="upload-bike-photo"
-                    className="cursor-pointer rounded-input border border-border bg-card px-3 py-2 text-xs font-medium normal-case text-foreground hover:bg-muted"
-                  >
-                    Upload Photo
-                  </Label>
-                  <input
-                    id="upload-bike-photo"
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handlePhotoUpload}
-                  />
-                  <Button size="sm" variant="outline" onClick={() => setDocModalOpen(true)}>
-                    <Paperclip className="h-3.5 w-3.5" />
-                    Add Document
-                  </Button>
+                  {isSupabaseInventory ? (
+                    <>
+                      <Button size="sm" variant="outline" disabled>
+                        Upload Photo
+                      </Button>
+                      <Button size="sm" variant="outline" disabled>
+                        <Paperclip className="h-3.5 w-3.5" />
+                        Add Document
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Label
+                        htmlFor="upload-bike-photo"
+                        className="cursor-pointer rounded-input border border-border bg-card px-3 py-2 text-xs font-medium normal-case text-foreground hover:bg-muted"
+                      >
+                        Upload Photo
+                      </Label>
+                      <input
+                        id="upload-bike-photo"
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handlePhotoUpload}
+                      />
+                      <Button size="sm" variant="outline" onClick={() => setDocModalOpen(true)}>
+                        <Paperclip className="h-3.5 w-3.5" />
+                        Add Document
+                      </Button>
+                    </>
+                  )}
                 </div>
               )}
             </CardHeader>
@@ -518,18 +611,31 @@ export default function BikeDetailPage() {
           </DialogHeader>
           <form onSubmit={handleSaveEdit} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {!isStorekeeper && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-vin">VIN</Label>
+                  <Input
+                    id="edit-vin"
+                    value={editForm.vin}
+                    aria-invalid={Boolean(editVinError)}
+                    onChange={(e) => {
+                      setEditForm((p) => ({ ...p, vin: e.target.value }));
+                      if (editVinError) setEditVinError(null);
+                    }}
+                    className="font-mono uppercase"
+                    required
+                  />
+                  {editVinError && (
+                    <p role="alert" className="text-xs text-danger">
+                      {editVinError}
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="space-y-1.5">
-                <Label>VIN</Label>
+                <Label htmlFor="edit-engine-no">Engine No.</Label>
                 <Input
-                  value={editForm.vin}
-                  onChange={(e) => setEditForm((p) => ({ ...p, vin: e.target.value }))}
-                  className="font-mono uppercase"
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Engine No.</Label>
-                <Input
+                  id="edit-engine-no"
                   value={editForm.engine_no}
                   onChange={(e) => setEditForm((p) => ({ ...p, engine_no: e.target.value }))}
                   className="font-mono uppercase"
@@ -537,34 +643,49 @@ export default function BikeDetailPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Color</Label>
+                <Label htmlFor="edit-color">Color</Label>
                 <Input
+                  id="edit-color"
                   value={editForm.color}
                   onChange={(e) => setEditForm((p) => ({ ...p, color: e.target.value }))}
                   required
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Year</Label>
+                <Label htmlFor="edit-year">Year</Label>
                 <Input
+                  id="edit-year"
                   type="number"
                   value={editForm.year}
                   onChange={(e) => setEditForm((p) => ({ ...p, year: Number(e.target.value) }))}
                   required
                 />
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Location</Label>
+              <div className={isStorekeeper ? 'space-y-1.5 sm:col-span-2' : 'space-y-1.5'}>
+                <Label htmlFor="edit-location">Location</Label>
                 <Input
+                  id="edit-location"
                   value={editForm.location}
                   onChange={(e) => setEditForm((p) => ({ ...p, location: e.target.value }))}
                   required
                 />
               </div>
+              {!isStorekeeper && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-arrived">Arrived On</Label>
+                  <Input
+                    id="edit-arrived"
+                    type="date"
+                    value={editForm.arrived_on}
+                    onChange={(e) => setEditForm((p) => ({ ...p, arrived_on: e.target.value }))}
+                  />
+                </div>
+              )}
               {canEditPrice && (
                 <div className="space-y-1.5">
-                  <Label>List Price (ETB)</Label>
+                  <Label htmlFor="edit-list-price">List Price (ETB)</Label>
                   <Input
+                    id="edit-list-price"
                     type="number"
                     value={editForm.list_price_major}
                     onChange={(e) =>
@@ -576,8 +697,9 @@ export default function BikeDetailPage() {
               )}
               {canSeeCost && (
                 <div className="space-y-1.5">
-                  <Label>Unit Cost (ETB)</Label>
+                  <Label htmlFor="edit-cost">Unit Cost (ETB)</Label>
                   <Input
+                    id="edit-cost"
                     type="number"
                     value={editForm.cost_major}
                     onChange={(e) =>
@@ -619,7 +741,10 @@ export default function BikeDetailPage() {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await updateBike.mutateAsync({ id: bike.id, patch: { location: newLocation } });
+              const trimmed = newLocation.trim();
+              if (trimmed && trimmed !== bike.location) {
+                await updateBike.mutateAsync({ id: bike.id, patch: { location: trimmed } });
+              }
               setLocationModalOpen(false);
             }}
             className="space-y-4"
@@ -657,10 +782,13 @@ export default function BikeDetailPage() {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await updateBike.mutateAsync({
-                id: bike.id,
-                patch: { condition_note: inspectNote },
-              });
+              const trimmed = inspectNote.trim();
+              if (trimmed !== (bike.condition_note ?? '')) {
+                await updateBike.mutateAsync({
+                  id: bike.id,
+                  patch: { condition_note: trimmed },
+                });
+              }
               setInspectModalOpen(false);
             }}
             className="space-y-4"

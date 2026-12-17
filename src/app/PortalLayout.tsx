@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { m } from 'motion/react';
@@ -18,7 +18,6 @@ import {
   PackageCheck,
   PanelLeftClose,
   PanelLeftOpen,
-  PlusCircle,
   Receipt,
   RotateCcw,
   ShieldCheck,
@@ -34,8 +33,11 @@ import { getMenuForRole, type NavItemConfig } from '@/config/navigation';
 import { ROLE_LABELS } from '@/config/permissions';
 import { strings } from '@/config/strings';
 import { useAuth } from '@/hooks/useAuth';
+import { PortalNavigationGuardContext } from '@/hooks/usePortalNavigationGuard';
 import { pageTransition } from '@/lib/motion';
 import { services } from '@/services';
+import type { UserRole } from '@/types';
+import { LeaveConfirmDialog } from '@/components/common/LeaveConfirmDialog';
 import { OrnixLogo } from '@/components/common/OrnixLogo';
 import { PageSkeleton } from '@/components/common/StateViews';
 import { Badge } from '@/components/ui/badge';
@@ -59,7 +61,6 @@ const ICON_MAP: Record<NavItemConfig['icon'], React.ComponentType<{ className?: 
   UserPlus,
   Users,
   Receipt,
-  PlusCircle,
   CreditCard,
   CheckSquare,
   RotateCcw,
@@ -73,7 +74,10 @@ const ICON_MAP: Record<NavItemConfig['icon'], React.ComponentType<{ className?: 
   History,
 };
 
-function buildBreadcrumbs(pathname: string): { label: string; to?: string }[] {
+function buildBreadcrumbs(
+  pathname: string,
+  role: UserRole,
+): { label: string; to?: string }[] {
   const clean = pathname.replace(/^\/portal\/?/, '');
   if (!clean) return [{ label: 'Dashboard' }];
   const parts = clean.split('/');
@@ -83,7 +87,7 @@ function buildBreadcrumbs(pathname: string): { label: string; to?: string }[] {
     models: 'Models',
     leads: 'Leads',
     customers: 'Customers',
-    sales: 'Sales',
+    sales: role === 'sales' ? 'My Sales' : 'Sales',
     'my-sales': 'My Sales',
     payments: 'Payments',
     approvals: 'Approvals',
@@ -99,11 +103,17 @@ function buildBreadcrumbs(pathname: string): { label: string; to?: string }[] {
   };
 
   return parts.map((part, idx) => {
-    const label = labelMap[part] ?? (part.length > 14 ? `${part.slice(0, 10)}…` : part);
-    const to =
-      idx < parts.length - 1
-        ? `/portal/${parts.slice(0, idx + 1).join('/')}`
-        : undefined;
+    const isNewSaleWizard = parts[0] === 'sales' && part === 'new';
+    const label = isNewSaleWizard
+      ? 'New Sale'
+      : (labelMap[part] ?? (part.length > 14 ? `${part.slice(0, 10)}…` : part));
+    let to: string | undefined;
+    if (idx < parts.length - 1) {
+      to =
+        part === 'sales' && role === 'sales'
+          ? '/portal/my-sales'
+          : `/portal/${parts.slice(0, idx + 1).join('/')}`;
+    }
     return { label, to };
   });
 }
@@ -116,6 +126,28 @@ export function PortalLayout() {
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const hasUnsavedRef = useRef(false);
+  const [pendingNavTo, setPendingNavTo] = useState<string | null>(null);
+
+  const setHasUnsavedChanges = useCallback((dirty: boolean) => {
+    hasUnsavedRef.current = dirty;
+  }, []);
+
+  const requestGuardedNavigate = useCallback(
+    (to: string) => {
+      if (hasUnsavedRef.current) {
+        setPendingNavTo(to);
+        return;
+      }
+      navigate(to);
+    },
+    [navigate],
+  );
+
+  const guardValue = useMemo(
+    () => ({ setHasUnsavedChanges, requestGuardedNavigate }),
+    [setHasUnsavedChanges, requestGuardedNavigate],
+  );
 
   if (!initialized) {
     return (
@@ -130,9 +162,12 @@ export function PortalLayout() {
   }
 
   const menuItems = getMenuForRole(user.role);
-  const breadcrumbs = buildBreadcrumbs(location.pathname);
+  const breadcrumbs = buildBreadcrumbs(location.pathname, user.role);
+  const isSalesAreaRoute =
+    location.pathname === '/portal/sales' || location.pathname.startsWith('/portal/sales/');
 
   const handleSignOut = async () => {
+    hasUnsavedRef.current = false;
     await logout();
     queryClient.clear();
     toast.success('Signed out.');
@@ -153,18 +188,29 @@ export function PortalLayout() {
           <NavLink
             key={item.to}
             to={item.to}
-            end={item.to === '/portal' || item.to === '/portal/sales'}
-            onClick={onNavigate}
+            end={item.to === '/portal'}
+            onClick={(e) => {
+              if (hasUnsavedRef.current) {
+                e.preventDefault();
+                setMobileDrawerOpen(false);
+                setPendingNavTo(item.to);
+                return;
+              }
+              onNavigate?.();
+            }}
             title={isCollapsed ? item.label : undefined}
-            className={({ isActive }) =>
-              cn(
+            className={({ isActive }) => {
+              const active =
+                isActive ||
+                (user.role === 'sales' && item.key === 'mySales' && isSalesAreaRoute);
+              return cn(
                 'group flex min-h-[42px] items-center gap-3 rounded-input px-3 py-2 text-sm font-medium transition-colors',
-                isActive
+                active
                   ? 'bg-ember text-white shadow-sm'
                   : 'text-slate-300 hover:bg-graphite-700/80 hover:text-white',
                 isCollapsed && 'justify-center px-2',
-              )
-            }
+              );
+            }}
           >
             <Icon className="h-4 w-4 shrink-0" />
             {!isCollapsed && (
@@ -184,6 +230,7 @@ export function PortalLayout() {
   );
 
   return (
+    <PortalNavigationGuardContext.Provider value={guardValue}>
     <TooltipProvider delayDuration={120}>
     <div className="flex min-h-screen bg-surface text-foreground">
       {/* Desktop / Tablet Sidebar */}
@@ -199,7 +246,16 @@ export function PortalLayout() {
             collapsed ? 'justify-center' : 'justify-between',
           )}
         >
-          <Link to="/" aria-label="ORNIX Public Website">
+          <Link
+            to="/"
+            aria-label="ORNIX Public Website"
+            onClick={(e) => {
+              if (hasUnsavedRef.current) {
+                e.preventDefault();
+                setPendingNavTo('/');
+              }
+            }}
+          >
             <OrnixLogo variant="light" collapsed={collapsed} />
           </Link>
         </div>
@@ -272,6 +328,12 @@ export function PortalLayout() {
                   {crumb.to ? (
                     <Link
                       to={crumb.to}
+                      onClick={(e) => {
+                        if (hasUnsavedRef.current && crumb.to) {
+                          e.preventDefault();
+                          setPendingNavTo(crumb.to);
+                        }
+                      }}
                       className="truncate text-muted-foreground hover:text-foreground"
                     >
                       {crumb.label}
@@ -288,7 +350,15 @@ export function PortalLayout() {
 
           <div className="flex items-center gap-2">
             <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex">
-              <Link to="/">
+              <Link
+                to="/"
+                onClick={(e) => {
+                  if (hasUnsavedRef.current) {
+                    e.preventDefault();
+                    setPendingNavTo('/');
+                  }
+                }}
+              >
                 <ExternalLink className="h-3.5 w-3.5" />
                 Public Site
               </Link>
@@ -347,6 +417,17 @@ export function PortalLayout() {
         </main>
       </div>
     </div>
+    <LeaveConfirmDialog
+      open={Boolean(pendingNavTo)}
+      onOpenChange={(open) => !open && setPendingNavTo(null)}
+      onConfirmLeave={() => {
+        const dest = pendingNavTo;
+        setPendingNavTo(null);
+        hasUnsavedRef.current = false;
+        if (dest) navigate(dest);
+      }}
+    />
     </TooltipProvider>
+    </PortalNavigationGuardContext.Provider>
   );
 }

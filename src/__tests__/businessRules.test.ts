@@ -1,6 +1,109 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const TEST_PASS = 'test-auth-pass';
+
+const sbMock = vi.hoisted(() => {
+  type Role = 'owner' | 'manager' | 'sales' | 'cashier' | 'storekeeper';
+  interface MockProfile {
+    id: string;
+    full_name: string;
+    email: string;
+    role: Role | string;
+    is_active: boolean;
+  }
+
+  const defaultProfiles: MockProfile[] = [
+    { id: 'auth-uuid-owner', full_name: 'Dawit Bekele', email: 'owner@ornix.et', role: 'owner', is_active: true },
+    { id: 'auth-uuid-manager', full_name: 'Selamawit Tadesse', email: 'manager@ornix.et', role: 'manager', is_active: true },
+    { id: 'auth-uuid-sales', full_name: 'Bereket Alemu', email: 'sales@ornix.et', role: 'sales', is_active: true },
+    { id: 'auth-uuid-cashier', full_name: 'Tigist Haile', email: 'cashier@ornix.et', role: 'cashier', is_active: true },
+    { id: 'auth-uuid-store', full_name: 'Yohannes Girma', email: 'store@ornix.et', role: 'storekeeper', is_active: true },
+  ];
+
+  const state = {
+    profiles: [...defaultProfiles] as MockProfile[],
+    currentSession: null as { user: { id: string; email: string; created_at?: string }; expires_at?: number } | null,
+    nextSignInError: null as unknown,
+    signOutCalls: 0,
+    listeners: new Set<(event: string, session: unknown) => void>(),
+    reset() {
+      this.profiles = defaultProfiles.map((p) => ({ ...p }));
+      this.currentSession = null;
+      this.nextSignInError = null;
+      this.signOutCalls = 0;
+    },
+  };
+
+  const client = {
+    auth: {
+      signInWithPassword: vi.fn(async ({ email, password }: { email: string; password: string }) => {
+        if (state.nextSignInError) {
+          const err = state.nextSignInError;
+          state.nextSignInError = null;
+          if (err instanceof TypeError) throw err;
+          return { data: { user: null, session: null }, error: err };
+        }
+        const matched = state.profiles.find((p) => p.email.toLowerCase() === email.trim().toLowerCase());
+        const allowMissingOrInactive = email === 'missing-profile@ornix.et' || Boolean(matched);
+        if (!allowMissingOrInactive || password !== 'test-auth-pass') {
+          return {
+            data: { user: null, session: null },
+            error: { message: 'Invalid login credentials', code: 'invalid_credentials', status: 400 },
+          };
+        }
+        const uid = matched ? matched.id : 'auth-uuid-missing';
+        const session = {
+          user: { id: uid, email, created_at: '2026-01-01T00:00:00.000Z' },
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        };
+        state.currentSession = session;
+        return { data: { user: session.user, session }, error: null };
+      }),
+      signOut: vi.fn(async () => {
+        state.signOutCalls += 1;
+        state.currentSession = null;
+        return { error: null };
+      }),
+      getSession: vi.fn(async () => ({ data: { session: state.currentSession }, error: null })),
+      refreshSession: vi.fn(async () => ({ data: { session: state.currentSession }, error: null })),
+      getUser: vi.fn(async () => ({
+        data: { user: state.currentSession?.user ?? null },
+        error: state.currentSession ? null : { message: 'No session', status: 401 },
+      })),
+      onAuthStateChange: vi.fn((cb: (event: string, session: unknown) => void) => {
+        state.listeners.add(cb);
+        return {
+          data: {
+            subscription: {
+              unsubscribe: () => state.listeners.delete(cb),
+            },
+          },
+        };
+      }),
+    },
+    from: vi.fn((table: string) => ({
+      select: () => ({
+        eq: (_col: string, val: string) => ({
+          maybeSingle: async () => {
+            if (table !== 'profiles') return { data: null, error: null };
+            const found = state.profiles.find((p) => p.id === val) ?? null;
+            return { data: found, error: null };
+          },
+        }),
+      }),
+    })),
+  };
+
+  return { state, client };
+});
+
+vi.mock('@/lib/supabase', () => ({
+  supabase: sbMock.client,
+}));
+
+import { appConfig } from '@/config/app';
 import { getMenuForRole } from '@/config/navigation';
-import { canAccessRoute } from '@/config/permissions';
+import { canAccessRoute, permissions } from '@/config/permissions';
 import {
   calcCashCollected,
   calcCustomerOwes,
@@ -12,26 +115,35 @@ import {
   calcTotalSupplierPayables,
 } from '@/lib/finance';
 import { services } from '@/services';
+import { bridgeActorForMock } from '@/services/mock/actorBridge';
 import { getDb, resetDb } from '@/services/mock/store';
 import type { SafeUser } from '@/types';
 
-async function signInAs(email: string, password: string): Promise<SafeUser> {
+async function signInAs(email: string, password = TEST_PASS): Promise<SafeUser> {
   const res = await services.auth.login(email, password);
   return res.user;
 }
 
 describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
+  const mutableConfig = appConfig as { dataSources: { inventory: 'supabase' | 'mock' } };
+  const prevInventorySource = mutableConfig.dataSources.inventory;
+
   beforeEach(() => {
     localStorage.clear();
     resetDb();
+    sbMock.state.reset();
+    mutableConfig.dataSources.inventory = 'mock';
+  });
+
+  afterAll(() => {
+    mutableConfig.dataSources.inventory = prevInventorySource;
   });
 
   it('enforces exact menu items per role and route access guards', () => {
-    expect(getMenuForRole('owner')).toHaveLength(18);
-    expect(getMenuForRole('manager')).toHaveLength(15);
+    expect(getMenuForRole('owner')).toHaveLength(17);
+    expect(getMenuForRole('manager')).toHaveLength(14);
     expect(getMenuForRole('sales').map((m) => m.label)).toEqual([
       'Inventory',
-      'New Sale',
       'Customers',
       'My Sales',
     ]);
@@ -51,6 +163,19 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
       'Reports',
     ]);
 
+    for (const role of ['owner', 'manager', 'sales', 'cashier', 'storekeeper'] as const) {
+      const items = getMenuForRole(role);
+      expect(items.some((m) => m.label === 'New Sale' || m.to === '/portal/sales/new')).toBe(
+        false,
+      );
+    }
+
+    expect(permissions.canCreateSale('owner')).toBe(true);
+    expect(permissions.canCreateSale('manager')).toBe(true);
+    expect(permissions.canCreateSale('sales')).toBe(true);
+    expect(permissions.canCreateSale('cashier')).toBe(false);
+    expect(permissions.canCreateSale('storekeeper')).toBe(false);
+
     expect(canAccessRoute('sales', 'dashboard')).toBe(false);
     expect(canAccessRoute('sales', 'expenses')).toBe(false);
     expect(canAccessRoute('sales', 'users')).toBe(false);
@@ -58,6 +183,9 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
     expect(canAccessRoute('manager', 'expenses')).toBe(false);
     expect(canAccessRoute('manager', 'auditLog')).toBe(false);
     expect(canAccessRoute('cashier', 'salesNew')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'salesNew')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'sales')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'mySales')).toBe(false);
     expect(canAccessRoute('storekeeper', 'customers')).toBe(false);
     expect(canAccessRoute('owner', 'auditLog')).toBe(true);
   });
@@ -78,18 +206,18 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
     expect('customer_name' in warrantyCheck).toBe(false);
     expect('phone' in warrantyCheck).toBe(false);
 
-    const salesUser = await signInAs('sales@ornix.et', 'Ornix@Sales1');
+    const salesUser = await signInAs('sales@ornix.et');
     const salesBikes = await services.motorcycles.list(salesUser);
     expect(salesBikes.every((b) => b.status === 'In Stock' || b.status === 'Reserved')).toBe(true);
     expect(salesBikes.every((b) => !('cost' in b))).toBe(true);
 
-    const storeUser = await signInAs('store@ornix.et', 'Ornix@Store1');
+    const storeUser = await signInAs('store@ornix.et');
     const storeBikes = await services.motorcycles.list(storeUser);
     expect(storeBikes.every((b) => !('cost' in b) && !('list_price' in b))).toBe(true);
     const storeReturns = await services.returns.list(storeUser);
     expect(storeReturns.every((r) => !('refund_amount' in r))).toBe(true);
 
-    const managerUser = await signInAs('manager@ornix.et', 'Ornix@Manager1');
+    const managerUser = await signInAs('manager@ornix.et');
     const managerDash = await services.reports.getDashboardSummary(managerUser);
     expect(managerDash.gross_profit).toBeUndefined();
     expect(managerDash.net_profit).toBeUndefined();
@@ -97,9 +225,9 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
   });
 
   it('runs complete sale, pending discount approval, payment blocking, reservation, full payment & cost snapshot flow', async () => {
-    const salesUser = await signInAs('sales@ornix.et', 'Ornix@Sales1');
-    const managerUser = await signInAs('manager@ornix.et', 'Ornix@Manager1');
-    const ownerUser = await signInAs('owner@ornix.et', 'Ornix@Owner1');
+    const salesUser = await signInAs('sales@ornix.et');
+    const managerUser = await signInAs('manager@ornix.et');
+    const ownerUser = await signInAs('owner@ornix.et');
 
     // Sales creates a sale with 5,000 ETB discount on In Stock bik-01
     const pendingRes = await services.sales.create(salesUser, {
@@ -170,9 +298,9 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
   });
 
   it('handles return request -> manager approval (bike Returned, negative payment, warranty voided) -> storekeeper inspection -> linked exchange', async () => {
-    const salesUser = await signInAs('sales@ornix.et', 'Ornix@Sales1');
-    const managerUser = await signInAs('manager@ornix.et', 'Ornix@Manager1');
-    const storeUser = await signInAs('store@ornix.et', 'Ornix@Store1');
+    const salesUser = await signInAs('sales@ornix.et');
+    const managerUser = await signInAs('manager@ornix.et');
+    const storeUser = await signInAs('store@ornix.et');
 
     // Approve existing pending exchange return RET-2026-003
     const effects = await services.returns.approveReturn(managerUser, 'ret-03');
@@ -208,8 +336,8 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
   });
 
   it('handles receiving flow Ordered -> In Transit -> In Stock and updates PO progress', async () => {
-    const storeUser = await signInAs('store@ornix.et', 'Ornix@Store1');
-    const ownerUser = await signInAs('owner@ornix.et', 'Ornix@Owner1');
+    const storeUser = await signInAs('store@ornix.et');
+    const ownerUser = await signInAs('owner@ornix.et');
 
     await services.purchasing.markBikeInTransit(storeUser, 'bik-27');
     const received = await services.purchasing.receiveBike(storeUser, 'bik-27', {
@@ -229,7 +357,7 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
   });
 
   it('computes exact dashboard finance formulas and enforces no-delete / last-owner protection', async () => {
-    const ownerUser = await signInAs('owner@ornix.et', 'Ornix@Owner1');
+    const ownerUser = await signInAs('owner@ornix.et');
     const db = getDb();
 
     const dash = await services.reports.getDashboardSummary(ownerUser);
@@ -263,5 +391,56 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
     await expect(
       services.users.deactivate(ownerUser, 'usr-owner', 'Testing protection'),
     ).rejects.toThrow();
+  });
+
+  it('authenticates via Supabase profile lookup, maps roles, blocks missing/inactive profiles, handles auth errors, and bridges mock records cleanly', async () => {
+    sbMock.state.profiles[2].full_name = 'Abebe Bikila (Supabase)';
+    const loginRes = await services.auth.login('sales@ornix.et', TEST_PASS);
+    expect(loginRes.user.id).toBe('auth-uuid-sales');
+    expect(loginRes.user.name).toBe('Abebe Bikila (Supabase)');
+    expect(loginRes.user.role).toBe('sales');
+
+    // Temporary bridge maps Supabase UUID to mock seed id while keeping role & display name
+    const bridged = bridgeActorForMock(loginRes.user);
+    expect(bridged.id).toBe('usr-sales');
+    expect(bridged.role).toBe('sales');
+    expect(bridged.name).toBe('Abebe Bikila (Supabase)');
+
+    const mySales = await services.sales.list(loginRes.user, { onlyMine: true });
+    expect(mySales.length).toBeGreaterThan(0);
+
+    // Missing profile immediately calls signOut and rejects
+    await expect(services.auth.login('missing-profile@ornix.et', TEST_PASS)).rejects.toThrow(
+      'Your account is not set up or has been deactivated. Contact the owner.',
+    );
+    expect(sbMock.state.signOutCalls).toBeGreaterThan(0);
+
+    // Inactive profile immediately calls signOut and rejects
+    sbMock.state.profiles[1].is_active = false;
+    await expect(services.auth.login('manager@ornix.et', TEST_PASS)).rejects.toThrow(
+      'Your account is not set up or has been deactivated. Contact the owner.',
+    );
+    expect(sbMock.state.currentSession).toBeNull();
+
+    // Friendly error mapping without technical details
+    await expect(services.auth.login('owner@ornix.et', 'wrong-password')).rejects.toThrow(
+      'Invalid email or password.',
+    );
+
+    sbMock.state.nextSignInError = { status: 429, code: 'over_request_rate_limit', message: 'rate limit internal' };
+    await expect(services.auth.login('owner@ornix.et', TEST_PASS)).rejects.toThrow(
+      /Too many sign-in attempts/i,
+    );
+
+    sbMock.state.nextSignInError = new TypeError('Failed to fetch');
+    await expect(services.auth.login('owner@ornix.et', TEST_PASS)).rejects.toThrow(
+      /Unable to reach the authentication server/i,
+    );
+
+    sbMock.state.nextSignInError = { status: 500, message: 'postgres://secret-internal-detail' };
+    await expect(services.auth.login('owner@ornix.et', TEST_PASS)).rejects.toSatisfy(
+      (e: Error) =>
+        /Unable to sign in right now/i.test(e.message) && !e.message.includes('postgres'),
+    );
   });
 });

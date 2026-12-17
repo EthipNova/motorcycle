@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate, majorToMinor, minorToMajor } from '@/lib/format';
-import { services } from '@/services';
+import { listMockModelsForMockModules, services } from '@/services';
 import type { Model, PurchaseOrderEnrichedDTO } from '@/types';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -68,8 +68,8 @@ export default function PurchaseOrdersPage() {
   });
 
   const { data: models = [] } = useQuery({
-    queryKey: ['models', actor.id],
-    queryFn: () => services.models.list(actor),
+    queryKey: ['mock-models', actor.id, actor.role],
+    queryFn: () => listMockModelsForMockModules(actor),
     enabled: canEdit,
   });
 

@@ -31,6 +31,15 @@ interface DataTableProps<TData> {
   renderMobileCard?: (row: TData) => React.ReactNode;
   pageSize?: number;
   getRowId?: (row: TData, index: number) => string;
+  serverPagination?: {
+    pageIndex: number;
+    totalCount: number;
+    onPageChange: (pageIndex: number) => void;
+  };
+  serverSorting?: {
+    sorting: SortingState;
+    onSortingChange: (sorting: SortingState) => void;
+  };
 }
 
 export function DataTable<TData>({
@@ -47,6 +56,8 @@ export function DataTable<TData>({
   renderMobileCard,
   pageSize = 15,
   getRowId,
+  serverPagination,
+  serverSorting,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [staggerOnce, setStaggerOnce] = useState(true);
@@ -57,14 +68,40 @@ export function DataTable<TData>({
     }
   }, [data.length, staggerOnce]);
 
+  const activeSorting = serverSorting ? serverSorting.sorting : sorting;
+
   const table = useReactTable({
     data,
     columns,
-    state: { sorting },
-    onSortingChange: setSorting,
+    manualPagination: Boolean(serverPagination),
+    manualSorting: Boolean(serverSorting),
+    pageCount: serverPagination
+      ? Math.max(1, Math.ceil(serverPagination.totalCount / pageSize))
+      : undefined,
+    state: {
+      sorting: activeSorting,
+      ...(serverPagination
+        ? { pagination: { pageIndex: serverPagination.pageIndex, pageSize } }
+        : {}),
+    },
+    onSortingChange: (updater) => {
+      const next = typeof updater === 'function' ? updater(activeSorting) : updater;
+      if (serverSorting) {
+        serverSorting.onSortingChange(next);
+      } else {
+        setSorting(next);
+      }
+    },
+    onPaginationChange: serverPagination
+      ? (updater) => {
+          const prev = { pageIndex: serverPagination.pageIndex, pageSize };
+          const next = typeof updater === 'function' ? updater(prev) : updater;
+          serverPagination.onPageChange(next.pageIndex);
+        }
+      : undefined,
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    ...(serverSorting ? {} : { getSortedRowModel: getSortedRowModel() }),
+    ...(serverPagination ? {} : { getPaginationRowModel: getPaginationRowModel() }),
     getRowId,
     initialState: {
       pagination: { pageSize },
@@ -229,7 +266,8 @@ export function DataTable<TData>({
       {pageCount > 1 && (
         <div className="no-print flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
           <span>
-            Showing page {currentPage} of {pageCount} ({data.length} total)
+            Showing page {currentPage} of {pageCount} (
+            {serverPagination ? serverPagination.totalCount : data.length} total)
           </span>
           <div className="flex items-center gap-1.5">
             <Button

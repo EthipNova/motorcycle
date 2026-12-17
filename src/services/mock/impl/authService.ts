@@ -83,6 +83,15 @@ export const mockAuthService: AuthService = {
     return toSafeUser(user);
   },
 
+  async restoreSession() {
+    const user = await this.getCurrentUser();
+    return { user };
+  },
+
+  onAuthStateChange() {
+    return () => {};
+  },
+
   async resetDemoData() {
     await simulateLatency(200, 320);
     resetDb();

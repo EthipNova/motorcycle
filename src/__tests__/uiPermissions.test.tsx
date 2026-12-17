@@ -1,6 +1,560 @@
 import '@testing-library/jest-dom/vitest';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+const TEST_PASS = 'test-auth-pass';
+
+const sbUiMock = vi.hoisted(() => {
+  type Role = 'owner' | 'manager' | 'sales' | 'cashier' | 'storekeeper';
+  interface MockProfile {
+    id: string;
+    full_name: string;
+    email: string;
+    role: Role;
+    is_active: boolean;
+  }
+
+  const defaultProfiles: MockProfile[] = [
+    { id: 'auth-uuid-owner', full_name: 'Dawit Bekele', email: 'owner@ornix.et', role: 'owner', is_active: true },
+    { id: 'auth-uuid-manager', full_name: 'Selamawit Tadesse', email: 'manager@ornix.et', role: 'manager', is_active: true },
+    { id: 'auth-uuid-sales', full_name: 'Bereket Alemu', email: 'sales@ornix.et', role: 'sales', is_active: true },
+    { id: 'auth-uuid-cashier', full_name: 'Tigist Haile', email: 'cashier@ornix.et', role: 'cashier', is_active: true },
+    { id: 'auth-uuid-store', full_name: 'Yohannes Girma', email: 'store@ornix.et', role: 'storekeeper', is_active: true },
+  ];
+
+  const state = {
+    profiles: [...defaultProfiles] as MockProfile[],
+    currentSession: null as { user: { id: string; email: string; created_at?: string }; expires_at?: number } | null,
+    getSessionOverride: null as (() => Promise<{ data: { session: unknown }; error: unknown }>) | null,
+    signOutCalls: 0,
+    inventoryError: null as unknown,
+    modelsError: null as unknown,
+    leadsError: null as unknown,
+    customersError: null as unknown,
+    duplicateModelOnCreate: false,
+    customerCreateError: null as unknown,
+    leadConvertError: null as unknown,
+    leadConverted: false,
+    rpcCalls: [] as { fn: string; params: Record<string, unknown> }[],
+    listeners: new Set<(event: string, session: unknown) => void>(),
+    emitAuthEvent(event: string, session: unknown) {
+      for (const cb of this.listeners) {
+        cb(event, session);
+      }
+    },
+    reset() {
+      this.profiles = defaultProfiles.map((p) => ({ ...p }));
+      this.currentSession = null;
+      this.getSessionOverride = null;
+      this.signOutCalls = 0;
+      this.inventoryError = null;
+      this.modelsError = null;
+      this.leadsError = null;
+      this.customersError = null;
+      this.duplicateModelOnCreate = false;
+      this.customerCreateError = null;
+      this.leadConvertError = null;
+      this.leadConverted = false;
+      this.rpcCalls = [];
+    },
+  };
+
+  const dbModelsAdminFixtures = [
+    {
+      id: 'mdl-sb-1',
+      brand: 'Veloce',
+      name: 'Apex 250R',
+      engine_cc: 249,
+      default_price: 48500000,
+      warranty_months: 24,
+      photo_path: null,
+      is_active: true,
+      deactivation_reason: null,
+      created_at: '2026-09-01T08:00:00.000Z',
+      updated_at: '2026-09-01T08:00:00.000Z',
+    },
+    {
+      id: 'mdl-sb-2',
+      brand: 'Kestrel',
+      name: 'City 150',
+      engine_cc: 149,
+      default_price: 29500000,
+      warranty_months: 12,
+      photo_path: null,
+      is_active: false,
+      deactivation_reason: 'Factory model paused',
+      created_at: '2026-08-15T08:00:00.000Z',
+      updated_at: '2026-09-10T08:00:00.000Z',
+    },
+  ];
+
+  const dbLeadsAdminFixtures = [
+    {
+      id: 'lead-sb-1',
+      name: 'Meron Tadesse',
+      phone: '+251911555111',
+      email: 'meron@example.com',
+      message: 'Interested in visiting showroom for Apex 250R.',
+      source: 'book_visit',
+      status: 'new',
+      motorcycle_id: 'bik-01',
+      bike_brand: 'Veloce',
+      bike_model: 'Apex 250R',
+      bike_color: 'Ember Orange',
+      bike_year: 2026,
+      bike_vin: 'ORNX26VLC250001',
+      preferred_visit_date: '2026-10-15',
+      notes: 'Initial phone note',
+      converted_customer_id: null,
+      closed_reason: null,
+      next_follow_up_date: '2000-01-01',
+      next_follow_up_note: 'Follow up asap',
+      created_at: '2026-10-01T09:00:00.000Z',
+      updated_at: '2026-10-01T09:00:00.000Z',
+    },
+    {
+      id: 'lead-sb-2',
+      name: 'Yared Lemma',
+      phone: '+251922333444',
+      email: null,
+      message: 'Asked about trade-in options.',
+      source: 'website_inquiry',
+      status: 'closed',
+      motorcycle_id: null,
+      bike_brand: null,
+      bike_model: null,
+      bike_color: null,
+      bike_year: null,
+      bike_vin: null,
+      preferred_visit_date: null,
+      notes: 'Closed inquiry note',
+      converted_customer_id: null,
+      closed_reason: 'Requested used bike swap',
+      next_follow_up_date: null,
+      next_follow_up_note: null,
+      created_at: '2026-09-25T09:00:00.000Z',
+      updated_at: '2026-09-26T09:00:00.000Z',
+    },
+  ];
+
+  const dbLeadFollowUpsFixtures = [
+    {
+      id: 'lfu-sb-1',
+      lead_id: 'lead-sb-1',
+      note: 'Confirm showroom visit time',
+      due_date: '2000-01-01',
+      done_at: null,
+      done_by_name: null,
+      created_at: '2026-10-01T09:10:00.000Z',
+    },
+  ];
+
+  const dbCustomersAdminFixtures = [
+    {
+      id: 'cus-sb-1',
+      full_name: 'Abebe Kebede',
+      phone: '+251911000001',
+      email: 'abebe@example.com',
+      address: 'Addis Ababa, Bole',
+      national_id_no: 'ETH-AA-10001',
+      created_at: '2026-09-10T08:00:00.000Z',
+      updated_at: '2026-09-10T08:00:00.000Z',
+      created_by_name: 'Bereket Alemu',
+      balance_owed: 0,
+      vins: 'ORNX26VLC250001',
+      next_follow_up_date: '2026-10-20',
+      next_follow_up_note: 'Follow up call',
+    },
+  ];
+
+  const dbCustomerFollowUpsFixtures = [
+    {
+      id: 'cfu-sb-1',
+      customer_id: 'cus-sb-1',
+      note: 'Schedule delivery',
+      due_date: '2026-10-20',
+      done_at: null,
+      done_by_name: null,
+      created_at: '2026-10-01T08:00:00.000Z',
+    },
+  ];
+
+  const dbInventoryFixtures = [
+    {
+      id: 'bik-01',
+      vin: 'ORNX26VLC250001',
+      engine_no: 'ENG-VLC-1001',
+      model_id: 'mdl-01',
+      brand: 'Veloce',
+      model_name: 'Apex 250R',
+      engine_cc: 249,
+      warranty_months: 24,
+      model_photo_path: 'bike:sport:Ember Orange:side',
+      color: 'Ember Orange',
+      year: 2026,
+      status: 'in_stock',
+      location: 'Main Showroom',
+      condition_note: 'Showroom ready',
+      show_on_website: true,
+      arrived_on: '2026-10-01',
+      list_price: 48500000,
+      cost: 37500000,
+      supplier_id: 'sup-01',
+      supplier_name: 'Addis Moto Imports',
+      po_id: 'po-1',
+      po_number: 'PO-2026-001',
+      created_at: '2026-10-01T08:00:00.000Z',
+      updated_at: '2026-10-01T08:00:00.000Z',
+    },
+    {
+      id: 'bik-26',
+      vin: 'ORNX26VLC250026',
+      engine_no: 'ENG-VLC-1026',
+      model_id: 'mdl-01',
+      brand: 'Veloce',
+      model_name: 'Apex 250R',
+      engine_cc: 249,
+      warranty_months: 24,
+      model_photo_path: 'bike:sport:Matte Graphite:side',
+      color: 'Matte Graphite',
+      year: 2026,
+      status: 'in_transit',
+      location: 'Customs Warehouse',
+      condition_note: 'Crate inspected',
+      show_on_website: false,
+      arrived_on: null,
+      list_price: 48500000,
+      cost: 37500000,
+      supplier_id: 'sup-01',
+      supplier_name: 'Addis Moto Imports',
+      po_id: 'po-1',
+      po_number: 'PO-2026-001',
+      created_at: '2026-10-02T08:00:00.000Z',
+      updated_at: '2026-10-02T08:00:00.000Z',
+    },
+  ];
+
+  function currentRole(): Role {
+    const uid = state.currentSession?.user?.id;
+    return state.profiles.find((p) => p.id === uid)?.role ?? 'owner';
+  }
+
+  function maskDbRowForRole(row: (typeof dbInventoryFixtures)[number], role: Role) {
+    return {
+      ...row,
+      cost: role === 'owner' || role === 'manager' ? row.cost : null,
+      list_price: role === 'storekeeper' ? null : row.list_price,
+      supplier_id: role === 'sales' ? null : row.supplier_id,
+      supplier_name: role === 'sales' ? null : row.supplier_name,
+      po_id: role === 'sales' ? null : row.po_id,
+      po_number: role === 'sales' ? null : row.po_number,
+    };
+  }
+
+  const client = {
+    auth: {
+      signInWithPassword: vi.fn(async ({ email, password }: { email: string; password: string }) => {
+        const matched = state.profiles.find((p) => p.email.toLowerCase() === email.trim().toLowerCase());
+        const allowMissingOrInactive = email === 'missing-profile@ornix.et' || Boolean(matched);
+        if (!allowMissingOrInactive || password !== 'test-auth-pass') {
+          return {
+            data: { user: null, session: null },
+            error: { message: 'Invalid login credentials', code: 'invalid_credentials', status: 400 },
+          };
+        }
+        const uid = matched ? matched.id : 'auth-uuid-missing';
+        const session = {
+          user: { id: uid, email, created_at: '2026-01-01T00:00:00.000Z' },
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+        };
+        state.currentSession = session;
+        return { data: { user: session.user, session }, error: null };
+      }),
+      signOut: vi.fn(async () => {
+        state.signOutCalls += 1;
+        state.currentSession = null;
+        for (const cb of state.listeners) {
+          cb('SIGNED_OUT', null);
+        }
+        return { error: null };
+      }),
+      getSession: vi.fn(async () => {
+        if (state.getSessionOverride) {
+          return state.getSessionOverride();
+        }
+        return { data: { session: state.currentSession }, error: null };
+      }),
+      refreshSession: vi.fn(async () => ({ data: { session: state.currentSession }, error: null })),
+      getUser: vi.fn(async () => ({
+        data: { user: state.currentSession?.user ?? null },
+        error: state.currentSession ? null : { message: 'No session', status: 401 },
+      })),
+      onAuthStateChange: vi.fn((cb: (event: string, session: unknown) => void) => {
+        state.listeners.add(cb);
+        return {
+          data: {
+            subscription: {
+              unsubscribe: () => state.listeners.delete(cb),
+            },
+          },
+        };
+      }),
+    },
+    from: vi.fn((table: string) => {
+      const filters: [string, unknown][] = [];
+      const inFilters: [string, unknown[]][] = [];
+      const lteFilters: [string, unknown][] = [];
+      let selectOpts: { head?: boolean; count?: string } | undefined;
+      let isMaybeSingle = false;
+
+      const execute = async () => {
+        const role = currentRole();
+        const isAdmin = role === 'owner' || role === 'manager';
+        if (table === 'profiles') {
+          const val = filters.find(([c]) => c === 'id')?.[1];
+          const found = state.profiles.find((p) => p.id === val) ?? null;
+          return { data: found, error: null, count: found ? 1 : 0 };
+        }
+        if (table === 'models_admin') {
+          if (state.modelsError) {
+            return { data: null, error: state.modelsError, count: null };
+          }
+          let rows = isAdmin ? dbModelsAdminFixtures.slice() : [];
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          if (isMaybeSingle) {
+            return { data: rows[0] ?? null, error: null, count: rows.length };
+          }
+          return { data: rows, error: null, count: rows.length };
+        }
+        if (table === 'leads_admin') {
+          if (state.leadsError) {
+            return { data: null, error: state.leadsError, count: null };
+          }
+          let rows = isAdmin
+            ? dbLeadsAdminFixtures.map((r) =>
+                r.id === 'lead-sb-1' && state.leadConverted
+                  ? { ...r, status: 'converted', converted_customer_id: 'cus-sb-1' }
+                  : { ...r },
+              )
+            : [];
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          for (const [col, vals] of inFilters) {
+            rows = rows.filter((r) => vals.includes((r as Record<string, unknown>)[col]));
+          }
+          for (const [col, maxVal] of lteFilters) {
+            rows = rows.filter((r) => {
+              const v = (r as Record<string, unknown>)[col];
+              return typeof v === 'string' && v <= String(maxVal);
+            });
+          }
+          if (selectOpts?.head) {
+            return { data: null, error: null, count: rows.length };
+          }
+          if (isMaybeSingle) {
+            return { data: rows[0] ?? null, error: null, count: rows.length };
+          }
+          return { data: rows, error: null, count: rows.length };
+        }
+        if (table === 'lead_follow_ups') {
+          let rows = isAdmin ? dbLeadFollowUpsFixtures.slice() : [];
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          if (isMaybeSingle) {
+            return { data: rows[0] ?? null, error: null, count: rows.length };
+          }
+          return { data: rows, error: null, count: rows.length };
+        }
+        if (table === 'customers_admin') {
+          if (state.customersError) {
+            return { data: null, error: state.customersError, count: null };
+          }
+          const canCustomer = role === 'owner' || role === 'manager' || role === 'sales';
+          let rows = canCustomer ? dbCustomersAdminFixtures.slice() : [];
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          if (isMaybeSingle) {
+            return { data: rows[0] ?? null, error: null, count: rows.length };
+          }
+          return { data: rows, error: null, count: rows.length };
+        }
+        if (table === 'customer_follow_ups') {
+          const canCustomer = role === 'owner' || role === 'manager' || role === 'sales';
+          let rows = canCustomer ? dbCustomerFollowUpsFixtures.slice() : [];
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          return { data: rows, error: null, count: rows.length };
+        }
+        if (
+          table === 'customer_purchases' ||
+          table === 'customer_payments' ||
+          table === 'customer_warranties'
+        ) {
+          return { data: [], error: null, count: 0 };
+        }
+        if (table === 'inventory') {
+          if (state.inventoryError) {
+            return { data: null, error: state.inventoryError, count: null };
+          }
+          let rows = dbInventoryFixtures.slice();
+          if (role === 'sales') {
+            rows = rows.filter((r) => r.status === 'in_stock' || r.status === 'reserved');
+          }
+          for (const [col, val] of filters) {
+            rows = rows.filter((r) => (r as Record<string, unknown>)[col] === val);
+          }
+          const masked = rows.map((r) => maskDbRowForRole(r, role));
+          if (isMaybeSingle) {
+            return { data: masked[0] ?? null, error: null, count: masked.length };
+          }
+          return { data: masked, error: null, count: masked.length };
+        }
+        if (table === 'inventory_events') {
+          return {
+            data: [
+              {
+                id: 'evt-sb-1',
+                motorcycle_id: 'bik-01',
+                from_status: 'in_transit',
+                to_status: 'in_stock',
+                note: 'Received at showroom',
+                created_at: '2026-10-01T08:00:00.000Z',
+                changed_by_name: 'Yohannes Girma',
+              },
+            ],
+            error: null,
+            count: 1,
+          };
+        }
+        if (table === 'models_lookup') {
+          return {
+            data: [
+              {
+                id: 'mdl-01',
+                brand: 'Veloce',
+                name: 'Apex 250R',
+                engine_cc: 249,
+                warranty_months: 24,
+                photo_path: 'bike:sport:Ember Orange:side',
+                is_active: true,
+                default_price: role === 'storekeeper' ? null : 48500000,
+              },
+            ],
+            error: null,
+          };
+        }
+        if (table === 'suppliers_lookup') {
+          return { data: [{ id: 'sup-01', name: 'Addis Moto Imports', is_active: true }], error: null };
+        }
+        if (table === 'po_lookup') {
+          return {
+            data: [
+              {
+                id: 'po-1',
+                po_number: 'PO-2026-001',
+                supplier_id: 'sup-01',
+                supplier_name: 'Addis Moto Imports',
+                status: 'ordered',
+                order_date: '2026-09-25',
+              },
+            ],
+            error: null,
+          };
+        }
+        if (table === 'po_lines_lookup') {
+          return {
+            data: [
+              {
+                id: 'pol-1',
+                po_id: 'po-1',
+                model_id: 'mdl-01',
+                quantity: 5,
+                unit_cost: role === 'storekeeper' ? null : 37500000,
+                registered: 2,
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: [], error: null, count: 0 };
+      };
+
+      const builder = {
+        select: (_cols?: string, opts?: { head?: boolean; count?: string }) => {
+          selectOpts = opts;
+          return builder;
+        },
+        eq: (col: string, val: unknown) => {
+          filters.push([col, val]);
+          return builder;
+        },
+        in: (col: string, vals: unknown[]) => {
+          inFilters.push([col, vals]);
+          return builder;
+        },
+        lte: (col: string, val: unknown) => {
+          lteFilters.push([col, val]);
+          return builder;
+        },
+        or: () => builder,
+        order: () => builder,
+        range: () => builder,
+        maybeSingle: () => {
+          isMaybeSingle = true;
+          return execute();
+        },
+        then: <TResult1 = unknown>(
+          onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        ) => execute().then(onfulfilled ?? undefined),
+      };
+      return builder;
+    }),
+    rpc: vi.fn(async (fn: string, params: Record<string, unknown>) => {
+      state.rpcCalls.push({ fn, params });
+      if (fn === 'inventory_add_bike') {
+        return { data: 'bik-01', error: null };
+      }
+      if (fn === 'models_create') {
+        if (state.duplicateModelOnCreate) {
+          return {
+            data: null,
+            error: { code: '23505', message: 'duplicate key value violates unique constraint' },
+          };
+        }
+        return { data: 'mdl-sb-1', error: null };
+      }
+      if (fn === 'leads_add_follow_up') {
+        return { data: 'lfu-sb-1', error: null };
+      }
+      if (fn === 'customers_create') {
+        if (state.customerCreateError) {
+          return { data: null, error: state.customerCreateError };
+        }
+        return { data: 'cus-sb-1', error: null };
+      }
+      if (fn === 'leads_convert_to_customer') {
+        if (state.leadConvertError) {
+          return { data: null, error: state.leadConvertError };
+        }
+        state.leadConverted = true;
+        return { data: 'cus-sb-1', error: null };
+      }
+      return { data: null, error: null };
+    }),
+  };
+
+  return { state, client };
+});
+
+vi.mock('@/lib/supabase', () => ({
+  supabase: sbUiMock.client,
+}));
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AppProviders } from '@/app/AppProviders';
 import { PortalLayout } from '@/app/PortalLayout';
@@ -9,8 +563,15 @@ import { PublicLayout } from '@/app/PublicLayout';
 import ForbiddenPage from '@/features/auth/ForbiddenPage';
 import LoginPage from '@/features/auth/LoginPage';
 import CustomerDetailPage from '@/features/customers/CustomerDetailPage';
+import CustomersPage from '@/features/customers/CustomersPage';
 import DashboardPage from '@/features/dashboard/DashboardPage';
+import BikeDetailPage from '@/features/inventory/BikeDetailPage';
 import InventoryListPage from '@/features/inventory/InventoryListPage';
+import InventoryNewPage from '@/features/inventory/InventoryNewPage';
+import LeadsPage from '@/features/leads/LeadsPage';
+import ModelsPage from '@/features/models/ModelsPage';
+import NewSalePage from '@/features/sales/NewSalePage';
+import SalesListPage from '@/features/sales/SalesListPage';
 import AvailableMotorcyclesPage from '@/features/public/AvailableMotorcyclesPage';
 import PublicBikeDetailPage from '@/features/public/PublicBikeDetailPage';
 import WarrantyCheckPage from '@/features/public/WarrantyCheckPage';
@@ -32,7 +593,8 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     cleanup();
     localStorage.clear();
     resetDb();
-    useAuthStore.setState({ user: null, initialized: true });
+    sbUiMock.state.reset();
+    useAuthStore.setState({ user: null, initialized: true, sessionExpiredMessage: null });
   });
 
   it('renders public catalog and bike detail without exposing VIN, cost, or customer info', async () => {
@@ -70,7 +632,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(await screen.findByText(/Public Warranty Check/i)).toBeInTheDocument();
   });
 
-  it('renders Login DEMO panel with all 5 role quick-fill buttons', async () => {
+  it('renders Login DEMO panel filling ONLY email (never password) and surfaces auth errors', async () => {
     render(
       <AppProviders>
         <MemoryRouter initialEntries={['/portal/login']}>
@@ -87,10 +649,32 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(screen.getByText('Sales Staff')).toBeInTheDocument();
     expect(screen.getByText('Cashier / Accountant')).toBeInTheDocument();
     expect(screen.getByText('Storekeeper')).toBeInTheDocument();
+
+    const emailInput = screen.getByLabelText('Email') as HTMLInputElement;
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+
+    // Clicking a DEMO role fills ONLY the email and leaves password blank
+    fireEvent.click(screen.getByRole('button', { name: /Sales Staff/i }));
+    expect(emailInput.value).toBe('sales@ornix.et');
+    expect(passwordInput.value).toBe('');
+
+    // Invalid credentials displays clean error message
+    fireEvent.change(passwordInput, { target: { value: 'wrong-pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid email or password.');
+
+    // Inactive profile immediately signs out and displays exact error
+    sbUiMock.state.profiles[2].is_active = false;
+    fireEvent.change(passwordInput, { target: { value: TEST_PASS } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your account is not set up or has been deactivated. Contact the owner.',
+    );
+    expect(sbUiMock.state.signOutCalls).toBeGreaterThan(0);
   });
 
   it('shows exact Sales menu and 403 on unauthorized portal route', async () => {
-    const loginRes = await services.auth.login('sales@ornix.et', 'Ornix@Sales1');
+    const loginRes = await services.auth.login('sales@ornix.et', TEST_PASS);
     useAuthStore.setState({ user: loginRes.user, initialized: true });
 
     render(
@@ -115,14 +699,14 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(await screen.findByText(/Access Restricted \(403\)/i)).toBeInTheDocument();
     expect(screen.queryByText('Users Secret')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Inventory' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'New Sale' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'New Sale' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Customers' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'My Sales' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Expenses' })).not.toBeInTheDocument();
   });
 
   it('hides Gross Profit, Net Profit, and Inventory Value tiles for Manager when managerCanSeeProfit is false', async () => {
-    const managerLogin = await services.auth.login('manager@ornix.et', 'Ornix@Manager1');
+    const managerLogin = await services.auth.login('manager@ornix.et', TEST_PASS);
     useAuthStore.setState({ user: managerLogin.user, initialized: true });
 
     render(
@@ -147,7 +731,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
   });
 
   it('hides list price and cost columns for Storekeeper in Inventory', async () => {
-    const storeLogin = await services.auth.login('store@ornix.et', 'Ornix@Store1');
+    const storeLogin = await services.auth.login('store@ornix.et', TEST_PASS);
     useAuthStore.setState({ user: storeLogin.user, initialized: true });
 
     render(
@@ -169,28 +753,35 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(screen.queryByText('Cost')).not.toBeInTheDocument();
   });
 
-  it('keeps customer National ID photo locked behind click-to-reveal', async () => {
-    const ownerLogin = await services.auth.login('owner@ornix.et', 'Ornix@Owner1');
-    useAuthStore.setState({ user: ownerLogin.user, initialized: true });
+  it('keeps customer National ID photo locked behind click-to-reveal in mock mode', async () => {
+    const mutableDataSources = appConfig.dataSources as { customers: 'supabase' | 'mock' };
+    const prev = mutableDataSources.customers;
+    mutableDataSources.customers = 'mock';
+    try {
+      const ownerLogin = await services.auth.login('owner@ornix.et', TEST_PASS);
+      useAuthStore.setState({ user: ownerLogin.user, initialized: true });
 
-    render(
-      <AppProviders>
-        <MemoryRouter initialEntries={['/portal/customers/cus-01']}>
-          <Routes>
-            <Route path="/portal" element={<PortalLayout />}>
-              <Route path="customers/:id" element={<CustomerDetailPage />} />
-            </Route>
-          </Routes>
-        </MemoryRouter>
-      </AppProviders>,
-    );
+      render(
+        <AppProviders>
+          <MemoryRouter initialEntries={['/portal/customers/cus-01']}>
+            <Routes>
+              <Route path="/portal" element={<PortalLayout />}>
+                <Route path="customers/:id" element={<CustomerDetailPage />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </AppProviders>,
+      );
 
-    const revealBtn = await screen.findByRole('button', {
-      name: /Private ID Photo — Click to Reveal/i,
-    });
-    expect(revealBtn).toBeInTheDocument();
-    fireEvent.click(revealBtn);
-    expect(await screen.findByRole('button', { name: /Hide ID Photo/i })).toBeInTheDocument();
+      const revealBtn = await screen.findByRole('button', {
+        name: /Private ID Photo — Click to Reveal/i,
+      });
+      expect(revealBtn).toBeInTheDocument();
+      fireEvent.click(revealBtn);
+      expect(await screen.findByRole('button', { name: /Hide ID Photo/i })).toBeInTheDocument();
+    } finally {
+      mutableDataSources.customers = prev;
+    }
   });
 
   it('hides DEMO panel and Reset Demo Data when enableDemoTools is false', async () => {
@@ -242,5 +833,665 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
       'href',
       '/portal/inventory',
     );
+  });
+
+  it('shows New Sale button on Sales/My Sales for Owner, Manager, and Sales Staff (including empty state), hides for Cashier, and blocks Storekeeper/Cashier with 403', async () => {
+    for (const [email, password, path] of [
+      ['owner@ornix.et', TEST_PASS, '/portal/sales'],
+      ['manager@ornix.et', TEST_PASS, '/portal/sales'],
+      ['sales@ornix.et', TEST_PASS, '/portal/my-sales'],
+    ] as const) {
+      cleanup();
+      const loginRes = await services.auth.login(email, password);
+      useAuthStore.setState({ user: loginRes.user, initialized: true });
+
+      render(
+        <AppProviders>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes>
+              <Route path="/portal" element={<PortalLayout />}>
+                <Route
+                  path="sales"
+                  element={
+                    <PortalRouteGuard routeKey="sales">
+                      <SalesListPage />
+                    </PortalRouteGuard>
+                  }
+                />
+                <Route
+                  path="my-sales"
+                  element={
+                    <PortalRouteGuard routeKey="mySales">
+                      <SalesListPage onlyMine />
+                    </PortalRouteGuard>
+                  }
+                />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </AppProviders>,
+      );
+
+      const newSaleLink = await screen.findByRole('link', { name: 'New Sale' });
+      expect(newSaleLink).toHaveAttribute('href', '/portal/sales/new');
+      const nav = screen.getByRole('navigation', { name: 'Portal navigation' });
+      expect(nav).not.toHaveTextContent('New Sale');
+    }
+
+    // Sales Staff empty state also displays the New Sale CTA
+    const searchBox = screen.getByPlaceholderText(/Search customer, VIN/i);
+    fireEvent.change(searchBox, { target: { value: 'NO_SUCH_SALE_MATCH_999' } });
+    expect(await screen.findByText(/No sales found/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'New Sale' }).length).toBeGreaterThanOrEqual(2);
+
+    // Cashier sees read-only Sales without New Sale CTA and gets 403 on /portal/sales/new
+    cleanup();
+    const cashierRes = await services.auth.login('cashier@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: cashierRes.user, initialized: true });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/sales']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="sales"
+                element={
+                  <PortalRouteGuard routeKey="sales">
+                    <SalesListPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    expect(await screen.findByText('All Sales')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'New Sale' })).not.toBeInTheDocument();
+
+    for (const [email, password] of [
+      ['cashier@ornix.et', TEST_PASS],
+      ['store@ornix.et', TEST_PASS],
+    ] as const) {
+      cleanup();
+      const res = await services.auth.login(email, password);
+      useAuthStore.setState({ user: res.user, initialized: true });
+      render(
+        <AppProviders>
+          <MemoryRouter initialEntries={['/portal/sales/new']}>
+            <Routes>
+              <Route path="/portal" element={<PortalLayout />}>
+                <Route
+                  path="sales/new"
+                  element={
+                    <PortalRouteGuard routeKey="salesNew">
+                      <NewSalePage />
+                    </PortalRouteGuard>
+                  }
+                />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </AppProviders>,
+      );
+      expect(await screen.findByText(/Access Restricted \(403\)/i)).toBeInTheDocument();
+      expect(screen.queryByText('New Sale Wizard')).not.toBeInTheDocument();
+    }
+  });
+
+  it('highlights Sales / My Sales with role-aware breadcrumbs, supports prefills, and confirms leaving dirty wizard', async () => {
+    // Sales Staff in wizard -> My Sales active in sidebar, My Sales > New Sale breadcrumb, Back to My Sales
+    const salesLogin = await services.auth.login('sales@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: salesLogin.user, initialized: true });
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/sales/new?bikeId=bik-01']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="my-sales" element={<div>My Sales Destination</div>} />
+              <Route
+                path="sales/new"
+                element={
+                  <PortalRouteGuard routeKey="salesNew">
+                    <NewSalePage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('New Sale Wizard')).toBeInTheDocument();
+    // Deep link bikeId prefilled in summary
+    expect(await screen.findByText('ORNX26VLC250001')).toBeInTheDocument();
+
+    const nav = screen.getByRole('navigation', { name: 'Portal navigation' });
+    const mySalesLink = within(nav).getByRole('link', { name: 'My Sales' });
+    expect(mySalesLink).toHaveClass('bg-ember');
+
+    const breadcrumb = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(within(breadcrumb).getByRole('link', { name: 'My Sales' })).toHaveAttribute(
+      'href',
+      '/portal/my-sales',
+    );
+    expect(breadcrumb).toHaveTextContent('New Sale');
+
+    const backBtn = screen.getByRole('button', { name: /Back to My Sales/i });
+    expect(backBtn).toBeInTheDocument();
+
+    // Selecting a customer dirties wizard -> leaving prompts confirmation
+    const customerBtn = await screen.findByRole('button', { name: /Elias Tesfaye/i });
+    fireEvent.click(customerBtn);
+    fireEvent.click(backBtn);
+
+    expect(await screen.findByText(/Leave New Sale Wizard\?/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Stay in Wizard/i }));
+    expect(screen.queryByText(/Leave New Sale Wizard\?/i)).not.toBeInTheDocument();
+
+    fireEvent.click(backBtn);
+    expect(await screen.findByText(/Leave New Sale Wizard\?/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Discard & Leave/i }));
+    expect(await screen.findByText('My Sales Destination')).toBeInTheDocument();
+
+    // Owner in wizard with exchange prefill -> Sales active in sidebar, Sales > New Sale breadcrumb, Back to Sales
+    cleanup();
+    const ownerLogin = await services.auth.login('owner@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: ownerLogin.user, initialized: true });
+    render(
+      <AppProviders>
+        <MemoryRouter
+          initialEntries={['/portal/sales/new?customerId=cus-12&exchangeForReturnId=ret-03']}
+        >
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="sales" element={<div>Sales Destination</div>} />
+              <Route
+                path="sales/new"
+                element={
+                  <PortalRouteGuard routeKey="salesNew">
+                    <NewSalePage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Exchange Mode')).toBeInTheDocument();
+    expect(await screen.findAllByText('Kidan Yohannes')).not.toHaveLength(0);
+    const ownerNav = screen.getByRole('navigation', { name: 'Portal navigation' });
+    const salesLink = within(ownerNav).getByRole('link', { name: 'Sales' });
+    expect(salesLink).toHaveClass('bg-ember');
+    const ownerCrumb = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(within(ownerCrumb).getByRole('link', { name: 'Sales' })).toHaveAttribute(
+      'href',
+      '/portal/sales',
+    );
+    expect(ownerCrumb).toHaveTextContent('New Sale');
+    expect(screen.getByRole('button', { name: /Back to Sales/i })).toBeInTheDocument();
+  });
+
+  it('shows loading state while restoring session, ignores stale localStorage roles, handles expiry redirect, and clears state on sign out', async () => {
+    // Seed a tampered legacy session key in localStorage to confirm it is never trusted
+    localStorage.setItem('ornix_auth_session_v1', 'usr-owner');
+
+    let resolveGetSession!: (v: { data: { session: unknown }; error: null }) => void;
+    sbUiMock.state.getSessionOverride = () =>
+      new Promise((resolve) => {
+        resolveGetSession = resolve;
+      });
+
+    useAuthStore.setState({ user: null, initialized: false, sessionExpiredMessage: null });
+
+    const storeSession = {
+      user: { id: 'auth-uuid-store', email: 'store@ornix.et', created_at: '2026-01-01T00:00:00.000Z' },
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    };
+    sbUiMock.state.currentSession = storeSession;
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory']}>
+          <Routes>
+            <Route path="/portal/login" element={<LoginPage />} />
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="inventory"
+                element={
+                  <PortalRouteGuard routeKey="inventory">
+                    <InventoryListPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    // While session restores: loading skeleton renders without flashing Login or Inventory
+    expect(screen.queryByText(/Sign in to ORNIX Portal/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Motorcycle Inventory')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
+
+    await waitFor(() => expect(typeof resolveGetSession).toBe('function'));
+    expect(screen.queryByText(/Sign in to ORNIX Portal/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Motorcycle Inventory')).not.toBeInTheDocument();
+
+    resolveGetSession({ data: { session: storeSession }, error: null });
+
+    // Restores fresh Storekeeper profile (not Owner from localStorage)
+    expect(await screen.findByText('Motorcycle Inventory')).toBeInTheDocument();
+    expect(useAuthStore.getState().user?.role).toBe('storekeeper');
+    expect(screen.getAllByText('Storekeeper').length).toBeGreaterThanOrEqual(1);
+    expect(localStorage.getItem('ornix_auth_session_v1')).toBeNull();
+
+    // Unexpected SIGNED_OUT -> routes to login with session expired message
+    sbUiMock.state.currentSession = null;
+    sbUiMock.state.emitAuthEvent('SIGNED_OUT', null);
+
+    expect(await screen.findByText(/Sign in to ORNIX Portal/i)).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your session has expired. Please sign in again.',
+    );
+
+    // Now sign in cleanly and verify explicit Sign Out clears state without expired error
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'sales@ornix.et' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: TEST_PASS } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+
+    // Log out via store / button
+    await waitFor(() => expect(useAuthStore.getState().user?.role).toBe('sales'));
+    const prevSignOutCalls = sbUiMock.state.signOutCalls;
+    await useAuthStore.getState().logout();
+    expect(sbUiMock.state.signOutCalls).toBe(prevSignOutCalls + 1);
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(useAuthStore.getState().sessionExpiredMessage).toBeNull();
+  });
+
+  it('enforces Supabase Inventory role masking (Manager cost visible, Cashier hidden), disables Start Sale & uploads, and enforces Storekeeper PO-only add/edit rules', async () => {
+    // 1. Manager sees List Price AND Cost in Inventory & Start Sale is disabled
+    const managerLogin = await services.auth.login('manager@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: managerLogin.user, initialized: true });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="inventory" element={<InventoryListPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Motorcycle Inventory')).toBeInTheDocument();
+    expect(await screen.findAllByText('ORNX26VLC250001')).not.toHaveLength(0);
+    expect(screen.getByText('List Price')).toBeInTheDocument();
+    expect(screen.getByText('Cost')).toBeInTheDocument();
+
+    const startSaleBtns = screen.getAllByRole('button', { name: /Start Sale/i });
+    expect(startSaleBtns.length).toBeGreaterThan(0);
+    for (const btn of startSaleBtns) {
+      expect(btn).toBeDisabled();
+    }
+
+    // 2. Cashier sees List Price WITHOUT Cost
+    cleanup();
+    const cashierLogin = await services.auth.login('cashier@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: cashierLogin.user, initialized: true });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="inventory" element={<InventoryListPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+    expect(await screen.findAllByText('ORNX26VLC250001')).not.toHaveLength(0);
+    expect(screen.getByText('List Price')).toBeInTheDocument();
+    expect(screen.queryByText('Cost')).not.toBeInTheDocument();
+
+    // 3. Bike Detail shows disabled Document uploads with message and Storekeeper Edit hides VIN/cost/price
+    cleanup();
+    const storeLogin = await services.auth.login('store@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: storeLogin.user, initialized: true });
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory/bik-01']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="inventory/:id" element={<BikeDetailPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Unit Specifications & Valuation')).toBeInTheDocument();
+    // Open Documents tab (Radix Tabs trigger)
+    const docsTab = screen.getByRole('tab', { name: /Documents \(0\)/i });
+    fireEvent.mouseDown(docsTab);
+    fireEvent.click(docsTab);
+    expect(screen.getByText('File uploads are not connected yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Add Document/i })).toBeDisabled();
+
+    // Open Edit modal as Storekeeper -> VIN input must NOT be offered
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+    expect(await screen.findByText('Edit Motorcycle Details')).toBeInTheDocument();
+    expect(screen.queryByLabelText('VIN')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Unit Cost/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/List Price/i)).not.toBeInTheDocument();
+
+    // 4. Storekeeper InventoryNewPage shows PO requirement banner, hides cost/price, blocks missing PO
+    cleanup();
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory/new']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="inventory/new" element={<InventoryNewPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/Storekeeper requirement/i)).toBeInTheDocument();
+    expect(screen.getByText('Purchase Order *')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Unit Cost/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/List Price/i)).not.toBeInTheDocument();
+
+    // 5. Inventory query error renders ErrorState with Retry (never empty inventory UI)
+    cleanup();
+    const ownerLogin = await services.auth.login('owner@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: ownerLogin.user, initialized: true });
+    sbUiMock.state.inventoryError = { code: '42501', message: 'permission denied' };
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/inventory']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route path="inventory" element={<InventoryListPage />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Unable to load data')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText(/No motorcycles match your filters/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks Sales, Cashier, and Storekeeper from /portal/models and /portal/leads with 403 and renders Supabase Models & Leads for Owner/Manager', async () => {
+    // 1. Sales, Cashier, and Storekeeper receive 403 Forbidden on /portal/models and /portal/leads
+    for (const email of ['sales@ornix.et', 'cashier@ornix.et', 'store@ornix.et']) {
+      for (const path of ['/portal/models', '/portal/leads']) {
+        cleanup();
+        const login = await services.auth.login(email, TEST_PASS);
+        useAuthStore.setState({ user: login.user, initialized: true });
+        render(
+          <AppProviders>
+            <MemoryRouter initialEntries={[path]}>
+              <Routes>
+                <Route path="/portal" element={<PortalLayout />}>
+                  <Route
+                    path="models"
+                    element={
+                      <PortalRouteGuard routeKey="models">
+                        <ModelsPage />
+                      </PortalRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="leads"
+                    element={
+                      <PortalRouteGuard routeKey="leads">
+                        <LeadsPage />
+                      </PortalRouteGuard>
+                    }
+                  />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </AppProviders>,
+        );
+        expect(await screen.findByText(/Access Restricted \(403\)/i)).toBeInTheDocument();
+      }
+    }
+
+    // 2. Owner renders ModelsPage from models_admin with disabled Upload Photo and inline duplicate 23505 error
+    cleanup();
+    const ownerLogin = await services.auth.login('owner@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: ownerLogin.user, initialized: true });
+    sbUiMock.state.duplicateModelOnCreate = true;
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/models']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="models"
+                element={
+                  <PortalRouteGuard routeKey="models">
+                    <ModelsPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findAllByText('Veloce Apex 250R')).not.toHaveLength(0);
+    expect(screen.getAllByText('Factory model paused').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Model/i }));
+    expect(await screen.findByText('New Motorcycle Model')).toBeInTheDocument();
+    expect(screen.getByText('File uploads are not connected yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Brand'), { target: { value: 'Veloce' } });
+    fireEvent.change(screen.getByLabelText('Model Name'), { target: { value: 'Apex 250R' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Model' }));
+
+    expect(
+      await screen.findAllByText('A model with this brand and model name already exists.'),
+    ).not.toHaveLength(0);
+    // Dialog remains open for correction
+    expect(screen.getByText('New Motorcycle Model')).toBeInTheDocument();
+
+    // 3. Manager renders LeadsPage from leads_admin & lead_follow_ups, single Notes, disabled Convert/Start Sale, read-only Closed lead
+    cleanup();
+    const mgrLogin = await services.auth.login('manager@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: mgrLogin.user, initialized: true });
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/leads']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="leads"
+                element={
+                  <PortalRouteGuard routeKey="leads">
+                    <LeadsPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/Follow-ups Due Today or Overdue/i)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^All \(2\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^New \(1\)$/ })).toBeInTheDocument();
+
+    // Open active lead drawer (desktop + mobile table both render row text)
+    fireEvent.click(screen.getAllByText('Meron Tadesse')[0]);
+    expect(await screen.findByText('Initial phone note')).toBeInTheDocument();
+    expect(screen.getByLabelText('Notes')).toHaveValue('Initial phone note');
+    expect(screen.getByText('Confirm showroom visit time')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Convert to Customer/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Start Sale/i })).toBeDisabled();
+
+    // Convert lead via leads_convert_to_customer and verify Converted read-only state + customer profile link
+    fireEvent.click(screen.getByRole('button', { name: /Convert to Customer/i }));
+    expect(await screen.findByText('Convert Lead to Customer')).toBeInTheDocument();
+    const convertDialog = screen.getByRole('dialog');
+    fireEvent.change(within(convertDialog).getByLabelText(/Address/i), {
+      target: { value: 'Addis Ababa, Bole' },
+    });
+    fireEvent.change(within(convertDialog).getByLabelText(/National ID Number/i), {
+      target: { value: 'ETH-AA-10001' },
+    });
+    fireEvent.click(within(convertDialog).getByRole('button', { name: /Convert to Customer/i }));
+
+    expect(await screen.findByText(/This lead has been converted and is read-only/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /View Customer Profile/i })).toHaveAttribute(
+      'href',
+      '/portal/customers/cus-sb-1',
+    );
+
+    // Close drawer via Escape key and open closed lead -> read-only state
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    fireEvent.click(screen.getAllByText('Yared Lemma')[0]);
+    expect(await screen.findByText(/This lead is closed and read-only/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Notes')).toBeDisabled();
+  });
+
+  it('blocks Cashier and Storekeeper from Customers routes with 403 and renders Supabase Customers list/profile with disabled ID photo storage & hint errors', async () => {
+    // 1. Cashier and Storekeeper receive 403 on /portal/customers and /portal/customers/:id
+    for (const email of ['cashier@ornix.et', 'store@ornix.et']) {
+      for (const path of ['/portal/customers', '/portal/customers/cus-sb-1']) {
+        cleanup();
+        const login = await services.auth.login(email, TEST_PASS);
+        useAuthStore.setState({ user: login.user, initialized: true });
+        render(
+          <AppProviders>
+            <MemoryRouter initialEntries={[path]}>
+              <Routes>
+                <Route path="/portal" element={<PortalLayout />}>
+                  <Route
+                    path="customers"
+                    element={
+                      <PortalRouteGuard routeKey="customers">
+                        <CustomersPage />
+                      </PortalRouteGuard>
+                    }
+                  />
+                  <Route
+                    path="customers/:id"
+                    element={
+                      <PortalRouteGuard routeKey="customers">
+                        <CustomerDetailPage />
+                      </PortalRouteGuard>
+                    }
+                  />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </AppProviders>,
+        );
+        expect(await screen.findByText(/Access Restricted \(403\)/i)).toBeInTheDocument();
+      }
+    }
+
+    // 2. Sales loads CustomersPage without Overdue badge, sees disabled Private ID upload, and gets inline `hint` duplicate error
+    cleanup();
+    const salesLogin = await services.auth.login('sales@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: salesLogin.user, initialized: true });
+    sbUiMock.state.customerCreateError = {
+      code: '23505',
+      message: 'duplicate key value',
+      hint: 'phone',
+    };
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/customers']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="customers"
+                element={
+                  <PortalRouteGuard routeKey="customers">
+                    <CustomersPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findAllByText('Abebe Kebede')).not.toHaveLength(0);
+    expect(screen.queryByText('Overdue')).not.toBeInTheDocument();
+    expect(screen.queryByText('Purchases')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /New Customer/i }));
+    expect(await screen.findByText('ID photo storage is not connected yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Upload ID Photo/i })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Abebe Kebede' } });
+    fireEvent.change(screen.getByLabelText(/Phone/i), { target: { value: '+251911000001' } });
+    fireEvent.change(screen.getByLabelText(/National ID No\./i), { target: { value: 'ETH-AA-10001' } });
+    fireEvent.change(screen.getByLabelText(/Address/i), { target: { value: 'Addis Ababa, Bole' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Customer/i }));
+
+    expect(
+      await screen.findByText('A customer with this phone number already exists.'),
+    ).toBeInTheDocument();
+
+    // 3. Owner opens CustomerDetailPage: disabled Private ID photo reveal + upload, disabled New Sale, Follow-ups rendered
+    cleanup();
+    const ownerLogin = await services.auth.login('owner@ornix.et', TEST_PASS);
+    useAuthStore.setState({ user: ownerLogin.user, initialized: true });
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/portal/customers/cus-sb-1']}>
+          <Routes>
+            <Route path="/portal" element={<PortalLayout />}>
+              <Route
+                path="customers/:id"
+                element={
+                  <PortalRouteGuard routeKey="customers">
+                    <CustomerDetailPage />
+                  </PortalRouteGuard>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('Contact & Financial Summary')).toBeInTheDocument();
+    expect(screen.getByText('ID photo storage is not connected yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Private ID Photo — Click to Reveal/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Upload ID Photo/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /New Sale/i })).toBeDisabled();
+
+    const followUpsTab = screen.getByRole('tab', { name: /Follow-ups \(1\)/i });
+    fireEvent.mouseDown(followUpsTab);
+    fireEvent.click(followUpsTab);
+    expect(await screen.findByText('Schedule delivery')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Mark done/i })).toBeInTheDocument();
   });
 });

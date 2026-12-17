@@ -25,6 +25,13 @@ export const appConfig = {
   demoOtpCode: '123456',
   // Shows DEMO role quick-fill panel and "Reset Demo Data" controls (default true)
   enableDemoTools: true,
+  // Per-module backend switch ('supabase' | 'mock') so modules can roll back individually
+  dataSources: {
+    inventory: 'supabase' as 'supabase' | 'mock',
+    models: 'supabase' as 'supabase' | 'mock',
+    leads: 'supabase' as 'supabase' | 'mock',
+    customers: 'supabase' as 'supabase' | 'mock',
+  },
 } as const;
 
 export type AppConfig = typeof appConfig;

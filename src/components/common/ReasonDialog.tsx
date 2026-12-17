@@ -21,6 +21,7 @@ interface ReasonDialogProps {
   confirmLabel: string;
   confirmVariant?: 'destructive' | 'default' | 'secondary';
   placeholder?: string;
+  reasonRequired?: boolean;
   isLoading?: boolean;
   extraContent?: React.ReactNode;
   onConfirm: (reason: string) => Promise<void> | void;
@@ -33,11 +34,17 @@ export function ReasonDialog({
   description,
   confirmLabel,
   confirmVariant = 'destructive',
-  placeholder = 'Enter a clear reason for the audit log...',
+  placeholder,
+  reasonRequired = true,
   isLoading = false,
   extraContent,
   onConfirm,
 }: ReasonDialogProps) {
+  const effectivePlaceholder =
+    placeholder ??
+    (reasonRequired
+      ? 'Enter a clear reason for the audit log...'
+      : 'Optional note for the audit log...');
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -51,13 +58,19 @@ export function ReasonDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (reason.trim().length < 3) {
+    if (reasonRequired && reason.trim().length < 3) {
       setError(strings.common.reasonRequired);
       return;
     }
     setError(null);
-    await onConfirm(reason.trim());
-    setReason('');
+    try {
+      await onConfirm(reason.trim());
+      setReason('');
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        setError(err.message);
+      }
+    }
   };
 
   return (
@@ -73,7 +86,9 @@ export function ReasonDialog({
         <form onSubmit={handleSubmit} className="space-y-4">
           {extraContent}
           <div className="space-y-1.5">
-            <Label htmlFor="reason-input">Reason (Required)</Label>
+            <Label htmlFor="reason-input">
+              {reasonRequired ? 'Reason (Required)' : 'Note (Optional)'}
+            </Label>
             <Textarea
               id="reason-input"
               value={reason}
@@ -83,18 +98,20 @@ export function ReasonDialog({
               }}
               aria-invalid={Boolean(error)}
               aria-describedby={error ? 'reason-error' : undefined}
-              placeholder={placeholder}
+              placeholder={effectivePlaceholder}
               rows={3}
-              required
+              required={reasonRequired}
             />
             {error && (
               <p id="reason-error" role="alert" className="text-xs font-medium text-danger">
                 {error}
               </p>
             )}
-            <p className="text-[11px] text-muted-foreground">
-              {strings.common.noHardDeletesNotice}
-            </p>
+            {reasonRequired && (
+              <p className="text-[11px] text-muted-foreground">
+                {strings.common.noHardDeletesNotice}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button

@@ -85,15 +85,95 @@ const DISABLED_EXPLANATIONS: Record<MotorcycleStatus, Partial<Record<MotorcycleS
   },
 };
 
-export function getStatusTransitionOptions(current: MotorcycleStatus): StatusTransitionOption[] {
+const SUPABASE_MANUAL_ALLOWED_MAP: Record<MotorcycleStatus, Partial<Record<MotorcycleStatus, boolean>>> = {
+  Ordered: { 'In Transit': true, 'In Stock': true },
+  'In Transit': { 'In Stock': true },
+  'In Stock': {},
+  Reserved: {},
+  Sold: {},
+  Returned: {},
+  Workshop: { 'In Stock': true },
+};
+
+const SUPABASE_DISABLED_EXPLANATIONS: Record<
+  MotorcycleStatus,
+  Partial<Record<MotorcycleStatus, string>>
+> = {
+  Ordered: {
+    Ordered: 'Already in Ordered status.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Receive bike into stock first; only Ordered -> In Transit / In Stock is manual.',
+  },
+  'In Transit': {
+    Ordered: 'Cannot revert an In Transit shipment back to Ordered.',
+    'In Transit': 'Already In Transit.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Only In Transit -> In Stock is permitted from Inventory.',
+  },
+  'In Stock': {
+    Ordered: 'Cannot revert stock back to Ordered.',
+    'In Transit': 'Bike has already arrived In Stock.',
+    'In Stock': 'Already In Stock.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Handled through Sales and Returns workflows (Inventory supports Workshop -> In Stock only).',
+  },
+  Reserved: {
+    Ordered: 'Cannot revert a Reserved unit.',
+    'In Transit': 'Bike is already In Stock and reserved.',
+    'In Stock': 'Handled through Sales and Returns workflows (cancel reservation in Sales).',
+    Reserved: 'Already Reserved.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Handled through Sales and Returns workflows.',
+  },
+  Sold: {
+    Ordered: 'Sold records cannot revert.',
+    'In Transit': 'Sold records cannot revert.',
+    'In Stock': 'Handled through Sales and Returns workflows.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Already Sold.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Handled through Sales and Returns workflows.',
+  },
+  Returned: {
+    Ordered: 'Handled through Sales and Returns workflows.',
+    'In Transit': 'Handled through Sales and Returns workflows.',
+    'In Stock': 'Return inspections are handled through Sales and Returns workflows.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Already in Returned status.',
+    Workshop: 'Return inspections are handled through Sales and Returns workflows.',
+  },
+  Workshop: {
+    Ordered: 'Invalid transition from Workshop.',
+    'In Transit': 'Invalid transition from Workshop.',
+    Reserved: 'Handled through Sales and Returns workflows.',
+    Sold: 'Handled through Sales and Returns workflows.',
+    Returned: 'Handled through Sales and Returns workflows.',
+    Workshop: 'Already in Workshop.',
+  },
+};
+
+export function getStatusTransitionOptions(
+  current: MotorcycleStatus,
+  mode: 'mock' | 'supabase' = 'mock',
+): StatusTransitionOption[] {
+  const allowedMap = mode === 'supabase' ? SUPABASE_MANUAL_ALLOWED_MAP : MANUAL_ALLOWED_MAP;
+  const explanations = mode === 'supabase' ? SUPABASE_DISABLED_EXPLANATIONS : DISABLED_EXPLANATIONS;
   return ALL_STATUSES.map((target) => {
-    const allowed = Boolean(MANUAL_ALLOWED_MAP[current]?.[target]);
+    const allowed = Boolean(allowedMap[current]?.[target]);
     return {
       status: target,
       allowed,
       reason: allowed
         ? undefined
-        : DISABLED_EXPLANATIONS[current]?.[target] ?? 'Transition not permitted by lifecycle rules.',
+        : explanations[current]?.[target] ?? 'Transition not permitted by lifecycle rules.',
     };
   });
 }
@@ -101,7 +181,8 @@ export function getStatusTransitionOptions(current: MotorcycleStatus): StatusTra
 export function isManualTransitionAllowed(
   from: MotorcycleStatus,
   to: MotorcycleStatus,
+  mode: 'mock' | 'supabase' = 'mock',
 ): { allowed: boolean; reason?: string } {
-  const opt = getStatusTransitionOptions(from).find((o) => o.status === to);
+  const opt = getStatusTransitionOptions(from, mode).find((o) => o.status === to);
   return { allowed: Boolean(opt?.allowed), reason: opt?.reason };
 }

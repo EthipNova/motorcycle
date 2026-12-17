@@ -42,6 +42,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
 
   const isSalesRole = actor.role === 'sales' || onlyMine;
   const isReadOnlyCashier = actor.role === 'cashier';
+  const canCreateSale = permissions.canCreateSale(actor.role);
 
   const { data: sales = [], isLoading, isError, refetch } = useQuery({
     queryKey: [
@@ -191,8 +192,8 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
                 ]}
               />
             )}
-            <PermissionGate allowed={permissions.canCreateSale(actor.role)}>
-              <Button asChild>
+            <PermissionGate allowed={canCreateSale}>
+              <Button asChild className="min-h-[44px] sm:min-h-[40px]">
                 <Link to="/portal/sales/new">
                   <Plus className="h-4 w-4" />
                   New Sale
@@ -292,7 +293,22 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
         isError={isError}
         onRetry={() => refetch()}
         onRowClick={(s) => navigate(`/portal/sales/${s.id}`)}
-        emptyTitle="No sales match your filters"
+        emptyTitle={isSalesRole ? 'No sales found' : 'No sales match your filters'}
+        emptyDescription={
+          isSalesRole
+            ? 'Start a new sale or adjust your search and filters.'
+            : 'Try adjusting your search or filters.'
+        }
+        emptyAction={
+          canCreateSale ? (
+            <Button asChild className="min-h-[44px] sm:min-h-[40px]">
+              <Link to="/portal/sales/new">
+                <Plus className="h-4 w-4" />
+                New Sale
+              </Link>
+            </Button>
+          ) : undefined
+        }
         renderMobileCard={(s) => (
           <Card className="p-4 space-y-2">
             <div className="flex items-start justify-between gap-2">

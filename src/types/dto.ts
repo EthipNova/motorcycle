@@ -6,6 +6,7 @@ import type {
   Expense,
   InstallmentPlan,
   Lead,
+  LeadStatus,
   Model,
   Motorcycle,
   MotorcycleEvent,
@@ -114,6 +115,70 @@ export interface MotorcycleDetailDTO {
   model: Model | ModelStorekeeperDTO;
 }
 
+export type InventorySortField =
+  | 'created_at'
+  | 'list_price'
+  | 'year'
+  | 'arrived_on'
+  | 'status'
+  | 'location'
+  | 'brand';
+
+export interface InventoryListResultDTO {
+  items: MotorcycleDTO[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface InventoryFilterOptionsDTO {
+  brands: string[];
+  locations: string[];
+  years: number[];
+}
+
+export interface InventoryModelLookupDTO {
+  id: string;
+  brand: string;
+  name: string;
+  engine_cc: number;
+  warranty_months: number;
+  photo_path?: string;
+  is_active: boolean;
+  default_price?: number;
+}
+
+export interface InventorySupplierLookupDTO {
+  id: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface InventoryPOLookupDTO {
+  id: string;
+  po_number: string;
+  supplier_id?: string;
+  supplier_name?: string;
+  status: string;
+  order_date?: string;
+}
+
+export interface InventoryPOLineLookupDTO {
+  id: string;
+  po_id: string;
+  model_id: string;
+  quantity: number;
+  unit_cost?: number;
+  registered: number;
+}
+
+export interface InventoryFormLookupsDTO {
+  models: InventoryModelLookupDTO[];
+  suppliers: InventorySupplierLookupDTO[];
+  purchaseOrders: InventoryPOLookupDTO[];
+  poLines: InventoryPOLineLookupDTO[];
+}
+
 /** Installment computed row */
 export interface InstallmentRowStatus {
   number: number;
@@ -187,12 +252,27 @@ export interface PaymentEnrichedDTO extends Payment {
   remaining_balance_after?: number;
 }
 
+export type CustomerSortField =
+  | 'created_at'
+  | 'full_name'
+  | 'balance_owed'
+  | 'follow_up_date';
+
 /** Customer enriched */
 export interface CustomerListDTO extends Customer {
-  purchases_count: number;
+  purchases_count?: number;
   balance_owed: number;
-  has_overdue: boolean;
+  has_overdue?: boolean;
   purchased_vins: string[];
+  created_by_name?: string;
+  updated_at?: string;
+}
+
+export interface CustomerListResultDTO {
+  items: CustomerListDTO[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface CustomerDetailDTO {
@@ -300,10 +380,44 @@ export interface ExpenseEnrichedDTO extends Expense {
   voided_by_name?: string;
 }
 
+export interface LeadFollowUpDTO {
+  id: string;
+  lead_id: string;
+  note: string;
+  due_date: string;
+  done_at?: string;
+  done_by_name?: string;
+  created_at: string;
+}
+
+export type LeadSortField =
+  | 'created_at'
+  | 'name'
+  | 'source'
+  | 'status'
+  | 'follow_up_date';
+
 export interface LeadEnrichedDTO extends Lead {
   bike_label?: string;
   bike_status?: MotorcycleStatus;
+  bike_vin?: string;
+  notes_text?: string;
+  next_follow_up_note?: string;
+  updated_at?: string;
 }
+
+export interface LeadDetailDTO extends LeadEnrichedDTO {
+  follow_ups: LeadFollowUpDTO[];
+}
+
+export interface LeadListResultDTO {
+  items: LeadEnrichedDTO[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export type LeadStatusCountsDTO = Record<'all' | LeadStatus, number>;
 
 export interface DashboardSummaryDTO {
   bikes_sold: number;

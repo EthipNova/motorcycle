@@ -17,6 +17,7 @@ export default defineConfig({
           'vendor-table': ['@tanstack/react-table'],
           'vendor-forms': ['react-hook-form', '@hookform/resolvers', 'zod'],
           'vendor-icons': ['lucide-react'],
+          'vendor-supabase': ['@supabase/supabase-js'],
         },
       },
     },

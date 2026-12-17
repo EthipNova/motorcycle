@@ -2,7 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { usePortalUser } from '@/hooks/useAuth';
 import { services } from '@/services';
-import type { Attachment, BikeBodyType, MotorcycleStatus } from '@/types';
+import type {
+  Attachment,
+  BikeBodyType,
+  InventorySortField,
+  MotorcycleStatus,
+} from '@/types';
 
 export function useModels() {
   const actor = usePortalUser();
@@ -17,6 +22,7 @@ export function useModelMutations() {
   const qc = useQueryClient();
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['models'] });
+    qc.invalidateQueries({ queryKey: ['inventory-lookups'] });
     qc.invalidateQueries({ queryKey: ['motorcycles'] });
     qc.invalidateQueries({ queryKey: ['audit-logs'] });
   };
@@ -26,10 +32,10 @@ export function useModelMutations() {
       brand: string;
       name: string;
       engine_cc: number;
-      body_type: BikeBodyType;
       default_price: number;
       warranty_months: number;
-      photo: string;
+      body_type?: BikeBodyType;
+      photo?: string;
     }) => services.models.create(actor, input),
     onSuccess: () => {
       invalidate();
@@ -72,7 +78,7 @@ export function useModelMutations() {
   });
 
   const reactivateModel = useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) =>
       services.models.reactivate(actor, id, reason),
     onSuccess: () => {
       invalidate();
@@ -99,6 +105,41 @@ export function useMotorcycles(filters?: {
   });
 }
 
+export function useInventoryList(params: {
+  status?: MotorcycleStatus;
+  brand?: string;
+  modelId?: string;
+  location?: string;
+  year?: number;
+  search?: string;
+  sortBy?: InventorySortField;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}) {
+  const actor = usePortalUser();
+  return useQuery({
+    queryKey: ['motorcycles', 'paged', actor.id, actor.role, params],
+    queryFn: () => services.motorcycles.listPaged(actor, params),
+  });
+}
+
+export function useInventoryFilterOptions() {
+  const actor = usePortalUser();
+  return useQuery({
+    queryKey: ['motorcycles', 'filter-options', actor.id, actor.role],
+    queryFn: () => services.motorcycles.getFilterOptions(actor),
+  });
+}
+
+export function useInventoryLookups() {
+  const actor = usePortalUser();
+  return useQuery({
+    queryKey: ['inventory-lookups', actor.id, actor.role],
+    queryFn: () => services.motorcycles.getFormLookups(actor),
+  });
+}
+
 export function useMotorcycleDetail(id?: string) {
   const actor = usePortalUser();
   return useQuery({
@@ -115,6 +156,8 @@ export function useMotorcycleMutations() {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['motorcycles'] });
     qc.invalidateQueries({ queryKey: ['motorcycle'] });
+    qc.invalidateQueries({ queryKey: ['motorcycle-events'] });
+    qc.invalidateQueries({ queryKey: ['inventory-lookups'] });
     qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
     qc.invalidateQueries({ queryKey: ['receiving'] });
     qc.invalidateQueries({ queryKey: ['purchase-orders'] });

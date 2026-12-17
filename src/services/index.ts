@@ -1,9 +1,29 @@
-import type { OrnixServices } from './api';
-import { getStoredSessionUserId } from './mock/store';
+import { appConfig } from '@/config/app';
+import type { SafeUser } from '@/types';
+import type { AuthService, OrnixServices } from './api';
 
 const useMock = import.meta.env.VITE_USE_MOCK !== 'false';
 
-const loadAuth = () => import('./mock/impl/authService').then((m) => m.mockAuthService);
+// Authentication uses real Supabase Auth; Inventory, Models, Leads, and Customers switch per appConfig.dataSources;
+// remaining business modules stay on mock services until migrated.
+let authPromise: Promise<AuthService> | null = null;
+const loadAuth = () => {
+  if (!authPromise) {
+    authPromise = import('./supabase/authService').then((m) => m.supabaseAuthService);
+  }
+  return authPromise;
+};
+
+const loadSupabaseInv = () =>
+  import('./supabase/inventoryService').then((m) => m.supabaseMotorcycleService);
+const loadSupabaseModels = () =>
+  import('./supabase/modelsService').then((m) => m.supabaseModelsService);
+const loadSupabaseLeads = () =>
+  import('./supabase/leadsService').then((m) => m.supabaseLeadsService);
+const loadSupabaseCustomers = () =>
+  import('./supabase/customersService').then((m) => m.supabaseCustomersService);
+const loadActorBridge = () =>
+  import('./mock/actorBridge').then((m) => m.bridgeActorForMock);
 const loadPublic = () => import('./mock/impl/publicService').then((m) => m.mockPublicService);
 const loadInv = () => import('./mock/impl/inventoryService');
 const loadCrm = () => import('./mock/impl/crmService');
@@ -12,18 +32,44 @@ const loadRet = () => import('./mock/impl/returnAndWarrantyService');
 const loadPur = () => import('./mock/impl/purchasingAndExpenseService');
 const loadAdm = () => import('./mock/impl/adminAndReportService');
 
+const isSupabaseInventory = () => appConfig.dataSources.inventory === 'supabase';
+const isSupabaseModels = () => appConfig.dataSources.models === 'supabase';
+const isSupabaseLeads = () => appConfig.dataSources.leads === 'supabase';
+const isSupabaseCustomers = () => appConfig.dataSources.customers === 'supabase';
+
+async function withBridgedActor<TMod, TResult>(
+  actor: SafeUser,
+  loadMod: () => Promise<TMod>,
+  invoke: (bridgedActor: SafeUser, mod: TMod) => Promise<TResult>,
+): Promise<TResult> {
+  const [bridge, mod] = await Promise.all([loadActorBridge(), loadMod()]);
+  return invoke(bridge(actor), mod);
+}
+
 /**
- * Lazy-loading mock service facade so portal-only business logic stays out of
- * the initial public website bundle while preserving exact OrnixServices contracts.
+ * Service registry combining real Supabase Auth with lazy-loaded mock business services.
+ * Portal module calls pass `actor` through `bridgeActorForMock` (temporary bridge) so
+ * Supabase-authenticated users attribute records to mock role seed accounts while keeping
+ * their live `role` and `name`.
  */
-const mockServices: OrnixServices = {
+const hybridServices: OrnixServices = {
   auth: {
     login: async (...args) => (await loadAuth()).login(...args),
     verifyOtp: async (...args) => (await loadAuth()).verifyOtp(...args),
-    logout: async (...args) => (await loadAuth()).logout(...args),
-    getCurrentUser: async () => {
-      if (!getStoredSessionUserId()) return null;
-      return (await loadAuth()).getCurrentUser();
+    logout: async () => (await loadAuth()).logout(),
+    getCurrentUser: async () => (await loadAuth()).getCurrentUser(),
+    restoreSession: async () => (await loadAuth()).restoreSession(),
+    onAuthStateChange: (callback) => {
+      let active = true;
+      let unsubscribe: (() => void) | undefined;
+      void loadAuth().then((auth) => {
+        if (!active) return;
+        unsubscribe = auth.onAuthStateChange(callback);
+      });
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
     },
     resetDemoData: async () => (await loadAuth()).resetDemoData(),
   },
@@ -35,100 +81,254 @@ const mockServices: OrnixServices = {
     submitLead: async (...args) => (await loadPublic()).submitLead(...args),
   },
   models: {
-    list: async (...args) => (await loadInv()).mockModelService.list(...args),
-    create: async (...args) => (await loadInv()).mockModelService.create(...args),
-    update: async (...args) => (await loadInv()).mockModelService.update(...args),
-    deactivate: async (...args) => (await loadInv()).mockModelService.deactivate(...args),
-    reactivate: async (...args) => (await loadInv()).mockModelService.reactivate(...args),
+    list: (actor) =>
+      isSupabaseModels()
+        ? loadSupabaseModels().then((s) => s.list(actor))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.list(a)),
+    create: (actor, input) =>
+      isSupabaseModels()
+        ? loadSupabaseModels().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.create(a, input)),
+    update: (actor, id, patch) =>
+      isSupabaseModels()
+        ? loadSupabaseModels().then((s) => s.update(actor, id, patch))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.update(a, id, patch)),
+    deactivate: (actor, id, reason) =>
+      isSupabaseModels()
+        ? loadSupabaseModels().then((s) => s.deactivate(actor, id, reason))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.deactivate(a, id, reason)),
+    reactivate: (actor, id, reason) =>
+      isSupabaseModels()
+        ? loadSupabaseModels().then((s) => s.reactivate(actor, id, reason))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.reactivate(a, id, reason)),
   },
   motorcycles: {
-    list: async (...args) => (await loadInv()).mockMotorcycleService.list(...args),
-    getById: async (...args) => (await loadInv()).mockMotorcycleService.getById(...args),
-    create: async (...args) => (await loadInv()).mockMotorcycleService.create(...args),
-    update: async (...args) => (await loadInv()).mockMotorcycleService.update(...args),
-    changeStatus: async (...args) => (await loadInv()).mockMotorcycleService.changeStatus(...args),
-    addAttachment: async (...args) => (await loadInv()).mockMotorcycleService.addAttachment(...args),
+    list: (actor, filters) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.list(actor, filters))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.list(a, filters)),
+    listPaged: (actor, params) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.listPaged(a, params)),
+    getFilterOptions: (actor) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.getFilterOptions(actor))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.getFilterOptions(a)),
+    getFormLookups: (actor) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.getFormLookups(actor))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.getFormLookups(a)),
+    getById: (actor, id) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.getById(a, id)),
+    create: (actor, input) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.create(a, input)),
+    update: (actor, id, patch) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.update(actor, id, patch))
+        : withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.update(a, id, patch)),
+    changeStatus: (actor, id, toStatus, note) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.changeStatus(actor, id, toStatus, note))
+        : withBridgedActor(actor, loadInv, (a, m) =>
+            m.mockMotorcycleService.changeStatus(a, id, toStatus, note),
+          ),
+    addAttachment: (actor, id, attachment) =>
+      isSupabaseInventory()
+        ? loadSupabaseInv().then((s) => s.addAttachment(actor, id, attachment))
+        : withBridgedActor(actor, loadInv, (a, m) =>
+            m.mockMotorcycleService.addAttachment(a, id, attachment),
+          ),
   },
   leads: {
-    list: async (...args) => (await loadCrm()).mockLeadService.list(...args),
-    updateStatus: async (...args) => (await loadCrm()).mockLeadService.updateStatus(...args),
-    addNote: async (...args) => (await loadCrm()).mockLeadService.addNote(...args),
-    close: async (...args) => (await loadCrm()).mockLeadService.close(...args),
-    convertToCustomer: async (...args) => (await loadCrm()).mockLeadService.convertToCustomer(...args),
+    list: (actor) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.list(actor))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.list(a)),
+    listPaged: (actor, params) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.listPaged(a, params)),
+    getStatusCounts: (actor) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.getStatusCounts(actor))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.getStatusCounts(a)),
+    getFollowUpsDue: (actor, localToday) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.getFollowUpsDue(actor, localToday))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockLeadService.getFollowUpsDue(a, localToday),
+          ),
+    getById: (actor, id) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.getById(a, id)),
+    update: (actor, id, patch) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.update(actor, id, patch))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.update(a, id, patch)),
+    updateStatus: (actor, id, status, followUpDate) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.updateStatus(actor, id, status, followUpDate))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockLeadService.updateStatus(a, id, status, followUpDate),
+          ),
+    addNote: (actor, id, text) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.addNote(actor, id, text))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.addNote(a, id, text)),
+    addFollowUp: (actor, leadId, input) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.addFollowUp(actor, leadId, input))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.addFollowUp(a, leadId, input)),
+    completeFollowUp: (actor, followUpId) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.completeFollowUp(actor, followUpId))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockLeadService.completeFollowUp(a, followUpId),
+          ),
+    close: (actor, id, reason) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.close(actor, id, reason))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockLeadService.close(a, id, reason)),
+    convertToCustomer: (actor, leadId, customerInput) =>
+      isSupabaseLeads()
+        ? loadSupabaseLeads().then((s) => s.convertToCustomer(actor, leadId, customerInput))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockLeadService.convertToCustomer(a, leadId, customerInput),
+          ),
   },
   customers: {
-    list: async (...args) => (await loadCrm()).mockCustomerService.list(...args),
-    getById: async (...args) => (await loadCrm()).mockCustomerService.getById(...args),
-    create: async (...args) => (await loadCrm()).mockCustomerService.create(...args),
-    update: async (...args) => (await loadCrm()).mockCustomerService.update(...args),
-    addFollowUp: async (...args) => (await loadCrm()).mockCustomerService.addFollowUp(...args),
-    toggleFollowUpDone: async (...args) => (await loadCrm()).mockCustomerService.toggleFollowUpDone(...args),
+    list: (actor, search) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.list(actor, search))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.list(a, search)),
+    listPaged: (actor, params) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.listPaged(a, params)),
+    getById: (actor, id) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.getById(a, id)),
+    create: (actor, input) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.create(a, input)),
+    update: (actor, id, patch) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.update(actor, id, patch))
+        : withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.update(a, id, patch)),
+    addFollowUp: (actor, customerId, input) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.addFollowUp(actor, customerId, input))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockCustomerService.addFollowUp(a, customerId, input),
+          ),
+    toggleFollowUpDone: (actor, customerId, entryId) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.toggleFollowUpDone(actor, customerId, entryId))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockCustomerService.toggleFollowUpDone(a, customerId, entryId),
+          ),
+    completeFollowUp: (actor, customerId, entryId) =>
+      isSupabaseCustomers()
+        ? loadSupabaseCustomers().then((s) => s.completeFollowUp(actor, customerId, entryId))
+        : withBridgedActor(actor, loadCrm, (a, m) =>
+            m.mockCustomerService.completeFollowUp(a, customerId, entryId),
+          ),
   },
   sales: {
-    list: async (...args) => (await loadSales()).mockSalesService.list(...args),
-    getById: async (...args) => (await loadSales()).mockSalesService.getById(...args),
-    create: async (...args) => (await loadSales()).mockSalesService.create(...args),
-    approveDiscount: async (...args) => (await loadSales()).mockSalesService.approveDiscount(...args),
-    rejectDiscount: async (...args) => (await loadSales()).mockSalesService.rejectDiscount(...args),
-    cancelSale: async (...args) => (await loadSales()).mockSalesService.cancelSale(...args),
+    list: (actor, filters) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.list(a, filters)),
+    getById: (actor, id) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.getById(a, id)),
+    create: (actor, input) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.create(a, input)),
+    approveDiscount: (actor, saleId) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.approveDiscount(a, saleId)),
+    rejectDiscount: (actor, saleId, reason) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.rejectDiscount(a, saleId, reason)),
+    cancelSale: (actor, saleId, reason, refundMethod) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.cancelSale(a, saleId, reason, refundMethod)),
   },
   payments: {
-    list: async (...args) => (await loadSales()).mockPaymentService.list(...args),
-    recordPayment: async (...args) => (await loadSales()).mockPaymentService.recordPayment(...args),
+    list: (actor, filters) => withBridgedActor(actor, loadSales, (a, m) => m.mockPaymentService.list(a, filters)),
+    recordPayment: (actor, input) => withBridgedActor(actor, loadSales, (a, m) => m.mockPaymentService.recordPayment(a, input)),
   },
   returns: {
-    list: async (...args) => (await loadRet()).mockReturnService.list(...args),
-    getById: async (...args) => (await loadRet()).mockReturnService.getById(...args),
-    requestReturn: async (...args) => (await loadRet()).mockReturnService.requestReturn(...args),
-    approveReturn: async (...args) => (await loadRet()).mockReturnService.approveReturn(...args),
-    rejectReturn: async (...args) => (await loadRet()).mockReturnService.rejectReturn(...args),
-    completeInspection: async (...args) => (await loadRet()).mockReturnService.completeInspection(...args),
+    list: (actor) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.list(a)),
+    getById: (actor, id) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.getById(a, id)),
+    requestReturn: (actor, input) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.requestReturn(a, input)),
+    approveReturn: (actor, returnId) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.approveReturn(a, returnId)),
+    rejectReturn: (actor, returnId, reason) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.rejectReturn(a, returnId, reason)),
+    completeInspection: (actor, returnId, outcome, note) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.completeInspection(a, returnId, outcome, note)),
   },
   warranties: {
-    list: async (...args) => (await loadRet()).mockWarrantyService.list(...args),
-    getById: async (...args) => (await loadRet()).mockWarrantyService.getById(...args),
-    addClaim: async (...args) => (await loadRet()).mockWarrantyService.addClaim(...args),
-    updateClaim: async (...args) => (await loadRet()).mockWarrantyService.updateClaim(...args),
+    list: (actor, search) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.list(a, search)),
+    getById: (actor, id) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.getById(a, id)),
+    addClaim: (actor, warrantyId, input) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.addClaim(a, warrantyId, input)),
+    updateClaim: (actor, warrantyId, claimId, patch) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.updateClaim(a, warrantyId, claimId, patch)),
   },
   purchasing: {
-    listSuppliers: async (...args) => (await loadPur()).mockPurchasingService.listSuppliers(...args),
-    getSupplierById: async (...args) => (await loadPur()).mockPurchasingService.getSupplierById(...args),
-    createSupplier: async (...args) => (await loadPur()).mockPurchasingService.createSupplier(...args),
-    updateSupplier: async (...args) => (await loadPur()).mockPurchasingService.updateSupplier(...args),
-    deactivateSupplier: async (...args) => (await loadPur()).mockPurchasingService.deactivateSupplier(...args),
-    reactivateSupplier: async (...args) => (await loadPur()).mockPurchasingService.reactivateSupplier(...args),
-    addSupplierAttachment: async (...args) => (await loadPur()).mockPurchasingService.addSupplierAttachment(...args),
-    listPOs: async (...args) => (await loadPur()).mockPurchasingService.listPOs(...args),
-    getPOById: async (...args) => (await loadPur()).mockPurchasingService.getPOById(...args),
-    createPO: async (...args) => (await loadPur()).mockPurchasingService.createPO(...args),
-    cancelPO: async (...args) => (await loadPur()).mockPurchasingService.cancelPO(...args),
-    addPOAttachment: async (...args) => (await loadPur()).mockPurchasingService.addPOAttachment(...args),
-    recordSupplierPayment: async (...args) => (await loadPur()).mockPurchasingService.recordSupplierPayment(...args),
-    listReceivingQueue: async (...args) => (await loadPur()).mockPurchasingService.listReceivingQueue(...args),
-    markBikeInTransit: async (...args) => (await loadPur()).mockPurchasingService.markBikeInTransit(...args),
-    receiveBike: async (...args) => (await loadPur()).mockPurchasingService.receiveBike(...args),
+    listSuppliers: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listSuppliers(a)),
+    getSupplierById: (actor, id) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getSupplierById(a, id)),
+    createSupplier: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createSupplier(a, input)),
+    updateSupplier: (actor, id, patch) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.updateSupplier(a, id, patch)),
+    deactivateSupplier: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.deactivateSupplier(a, id, reason)),
+    reactivateSupplier: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.reactivateSupplier(a, id, reason)),
+    addSupplierAttachment: (actor, id, attachment) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addSupplierAttachment(a, id, attachment)),
+    listPOs: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listPOs(a)),
+    getPOById: (actor, id) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getPOById(a, id)),
+    createPO: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createPO(a, input)),
+    cancelPO: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.cancelPO(a, id, reason)),
+    addPOAttachment: (actor, poId, attachment) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addPOAttachment(a, poId, attachment)),
+    recordSupplierPayment: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.recordSupplierPayment(a, input)),
+    listReceivingQueue: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listReceivingQueue(a)),
+    markBikeInTransit: (actor, bikeId, note) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.markBikeInTransit(a, bikeId, note)),
+    receiveBike: (actor, bikeId, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.receiveBike(a, bikeId, input)),
   },
   expenses: {
-    list: async (...args) => (await loadPur()).mockExpenseService.list(...args),
-    create: async (...args) => (await loadPur()).mockExpenseService.create(...args),
-    voidExpense: async (...args) => (await loadPur()).mockExpenseService.voidExpense(...args),
+    list: (actor, filters) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.list(a, filters)),
+    create: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.create(a, input)),
+    voidExpense: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.voidExpense(a, id, reason)),
   },
   reports: {
-    getDashboardSummary: async (...args) => (await loadAdm()).mockDashboardAndReportService.getDashboardSummary(...args),
-    getReports: async (...args) => (await loadAdm()).mockDashboardAndReportService.getReports(...args),
+    getDashboardSummary: (actor, period) => withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getDashboardSummary(a, period)),
+    getReports: (actor, filters) => withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReports(a, filters)),
   },
   users: {
-    list: async (...args) => (await loadAdm()).mockUserService.list(...args),
-    create: async (...args) => (await loadAdm()).mockUserService.create(...args),
-    updateRole: async (...args) => (await loadAdm()).mockUserService.updateRole(...args),
-    deactivate: async (...args) => (await loadAdm()).mockUserService.deactivate(...args),
-    reactivate: async (...args) => (await loadAdm()).mockUserService.reactivate(...args),
-    resetPassword: async (...args) => (await loadAdm()).mockUserService.resetPassword(...args),
-    listSalesReps: async (...args) => (await loadAdm()).mockUserService.listSalesReps(...args),
+    list: (actor) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.list(a)),
+    create: (actor, input) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.create(a, input)),
+    updateRole: (actor, userId, role, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.updateRole(a, userId, role, reason)),
+    deactivate: (actor, userId, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.deactivate(a, userId, reason)),
+    reactivate: (actor, userId, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.reactivate(a, userId, reason)),
+    resetPassword: (actor, userId, newPassword) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.resetPassword(a, userId, newPassword)),
+    listSalesReps: (actor) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.listSalesReps(a)),
   },
   audit: {
-    list: async (...args) => (await loadAdm()).mockAuditService.list(...args),
+    list: (actor, filters) => withBridgedActor(actor, loadAdm, (a, m) => m.mockAuditService.list(a, filters)),
   },
 };
 
-export const services: OrnixServices = useMock ? mockServices : mockServices;
+export const services: OrnixServices = useMock ? hybridServices : hybridServices;
+
+/** Mock-only bike list for modules not yet connected to Supabase (e.g., Sales wizard). */
+export function listMockMotorcyclesForSales(actor: SafeUser) {
+  return withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.list(a));
+}
+
+/** Mock-only model list for mock-backed modules (Purchasing, Reports). */
+export function listMockModelsForMockModules(actor: SafeUser) {
+  return withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.list(a));
+}
+
+/** Mock-only customer list & quick-create for mock Sales wizard so real Supabase UUIDs never enter mock Sales. */
+export function listMockCustomersForSales(actor: SafeUser) {
+  return withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.list(a));
+}
+
+export function createMockCustomerForSales(
+  actor: SafeUser,
+  input: Parameters<OrnixServices['customers']['create']>[1],
+) {
+  return withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.create(a, input));
+}
