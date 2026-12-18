@@ -249,8 +249,8 @@ export default function BikeDetailPage() {
                 <Link to={`/portal/sales/${linkedSaleId}`}>View Linked Sale</Link>
               </Button>
             )}
-            {canCreateSale && bike.status === 'In Stock' && (
-              isSupabaseInventory ? (
+            {canCreateSale && bike.status === 'In Stock' && !bike.open_sale_id && (
+              appConfig.dataSources.inventory !== appConfig.dataSources.sales ? (
                 <Tooltip delayDuration={120}>
                   <TooltipTrigger asChild>
                     <span tabIndex={0} className="inline-flex cursor-not-allowed">
@@ -404,8 +404,7 @@ export default function BikeDetailPage() {
                     <div>
                       <dt className="text-xs font-semibold uppercase text-muted-foreground">Purchase Order</dt>
                       <dd className="mt-0.5">
-                        {permissions.canEditPurchaseOrders(actor.role) ||
-                        permissions.canRecordSupplierPayment(actor.role) ? (
+                        {permissions.canViewPurchaseOrders(actor.role) && bike.po_id ? (
                           <Link
                             to={`/portal/purchase-orders/${bike.po_id}`}
                             className="font-mono font-medium text-ember hover:underline"

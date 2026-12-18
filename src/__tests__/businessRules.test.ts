@@ -125,18 +125,30 @@ async function signInAs(email: string, password = TEST_PASS): Promise<SafeUser> 
 }
 
 describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
-  const mutableConfig = appConfig as { dataSources: { inventory: 'supabase' | 'mock' } };
+  const mutableConfig = appConfig as {
+    dataSources: {
+      inventory: 'supabase' | 'mock';
+      sales: 'supabase' | 'mock';
+      purchasing: 'supabase' | 'mock';
+    };
+  };
   const prevInventorySource = mutableConfig.dataSources.inventory;
+  const prevSalesSource = mutableConfig.dataSources.sales;
+  const prevPurchasingSource = mutableConfig.dataSources.purchasing;
 
   beforeEach(() => {
     localStorage.clear();
     resetDb();
     sbMock.state.reset();
     mutableConfig.dataSources.inventory = 'mock';
+    mutableConfig.dataSources.sales = 'mock';
+    mutableConfig.dataSources.purchasing = 'mock';
   });
 
   afterAll(() => {
     mutableConfig.dataSources.inventory = prevInventorySource;
+    mutableConfig.dataSources.sales = prevSalesSource;
+    mutableConfig.dataSources.purchasing = prevPurchasingSource;
   });
 
   it('enforces exact menu items per role and route access guards', () => {
@@ -305,8 +317,8 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
     // Approve existing pending exchange return RET-2026-003
     const effects = await services.returns.approveReturn(managerUser, 'ret-03');
     expect(effects.bike_new_status).toBe('Returned');
-    expect(effects.refund_payment.amount).toBeLessThan(0);
-    expect(effects.refund_payment.is_refund).toBe(true);
+    expect(effects.refund_payment?.amount).toBeLessThan(0);
+    expect(effects.refund_payment?.is_refund).toBe(true);
     expect(effects.voided_warranty?.status).toBe('Voided');
 
     // Storekeeper inspects bike into In Stock

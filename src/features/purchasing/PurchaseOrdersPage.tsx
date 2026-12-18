@@ -1,30 +1,26 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ColumnDef } from '@tanstack/react-table';
-import { Plus, X } from 'lucide-react';
-import { toast } from 'sonner';
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
+import { Plus, Search } from 'lucide-react';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
-import { formatDate, majorToMinor, minorToMajor } from '@/lib/format';
-import { listMockModelsForMockModules, services } from '@/services';
-import type { Model, PurchaseOrderEnrichedDTO } from '@/types';
+import { formatDate } from '@/lib/format';
+import type {
+  POStatus,
+  PurchaseOrderEnrichedDTO,
+  PurchaseOrderSortField,
+} from '@/types';
+import { useAllSuppliers, usePurchaseOrdersList } from './hooks';
+import { PurchaseOrderFormDialog } from './PurchaseOrderFormDialog';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { PermissionGate } from '@/components/common/PermissionGate';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
+import { DateRangeFilter, type DatePreset } from '@/components/forms/DateRangeFilter';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -32,81 +28,78 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
 
-interface LineDraft {
-  model_id: string;
-  quantity: number;
-  unit_cost_major: number;
-  color: string;
-}
+const PAGE_SIZE = 15;
+
+const PO_STATUSES: POStatus[] = [
+  'Ordered',
+  'In Transit',
+  'Partially Received',
+  'Received',
+  'Cancelled',
+];
+
+const SORT_COLUMN_MAP: Record<string, PurchaseOrderSortField> = {
+  po_number: 'po_number',
+  supplier_name: 'supplier_name',
+  status: 'status',
+  total_amount: 'total',
+  paid_amount: 'paid',
+  balance_owed: 'balance',
+};
 
 export default function PurchaseOrdersPage() {
   const actor = usePortalUser();
   const navigate = useNavigate();
-  const qc = useQueryClient();
 
   const canEdit = permissions.canEditPurchaseOrders(actor.role);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [supplierId, setSupplierId] = useState('');
-  const [expectedAt, setExpectedAt] = useState('');
-  const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<LineDraft[]>([
-    { model_id: '', quantity: 1, unit_cost_major: 350000, color: 'Matte Graphite' },
-  ]);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | POStatus>('all');
+  const [supplierFilter, setSupplierFilter] = useState<string>('all');
+  const [dateRange, setDateRange] = useState<{
+    preset: DatePreset;
+    startDate?: string;
+    endDate?: string;
+  }>({ preset: 'all' });
+  const [pageIndex, setPageIndex] = useState(0);
+  const [sorting, setSorting] = useState<SortingState>([]);
 
-  const { data: pos = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ['purchase-orders', actor.id],
-    queryFn: () => services.purchasing.listPOs(actor),
+  const activeSort = sorting[0];
+  const sortBy: PurchaseOrderSortField = activeSort
+    ? SORT_COLUMN_MAP[activeSort.id] ?? 'order_date'
+    : 'order_date';
+  const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
+
+  const {
+    data: pagedResult,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = usePurchaseOrdersList({
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    supplierId: supplierFilter === 'all' ? undefined : supplierFilter,
+    startDate: dateRange.startDate,
+    endDate: dateRange.endDate,
+    search: search.trim() || undefined,
+    sortBy,
+    sortDir,
+    page: pageIndex,
+    pageSize: PAGE_SIZE,
   });
 
-  const { data: suppliers = [] } = useQuery({
-    queryKey: ['suppliers', actor.id],
-    queryFn: () => services.purchasing.listSuppliers(actor),
-    enabled: canEdit,
-  });
+  const { data: suppliers = [] } = useAllSuppliers(true);
 
-  const { data: models = [] } = useQuery({
-    queryKey: ['mock-models', actor.id, actor.role],
-    queryFn: () => listMockModelsForMockModules(actor),
-    enabled: canEdit,
-  });
-
-  const activeModels = (models as Model[]).filter((m) => m.is_active);
-  const activeSuppliers = suppliers.filter((s) => s.is_active);
-
-  const createMut = useMutation({
-    mutationFn: () =>
-      services.purchasing.createPO(actor, {
-        supplier_id: supplierId,
-        expected_at: expectedAt || undefined,
-        notes: notes || undefined,
-        lines: lines.map((l) => ({
-          model_id: l.model_id,
-          quantity: Number(l.quantity),
-          unit_cost: majorToMinor(Number(l.unit_cost_major)),
-          color: l.color,
-        })),
-      }),
-    onSuccess: (created) => {
-      qc.invalidateQueries({ queryKey: ['purchase-orders'] });
-      qc.invalidateQueries({ queryKey: ['motorcycles'] });
-      qc.invalidateQueries({ queryKey: ['receiving'] });
-      qc.invalidateQueries({ queryKey: ['suppliers'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
-      qc.invalidateQueries({ queryKey: ['audit-logs'] });
-      setCreateOpen(false);
-      toast.success(`PO ${created.po_number} created with ${created.total_units} ordered unit(s).`);
-      navigate(`/portal/purchase-orders/${created.id}`);
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Failed to create PO.'),
-  });
+  const pos = pagedResult?.items ?? [];
+  const totalCount = pagedResult?.totalCount ?? 0;
 
   const columns: ColumnDef<PurchaseOrderEnrichedDTO, unknown>[] = [
     {
       accessorKey: 'po_number',
       header: 'PO Number',
+      enableSorting: true,
       cell: ({ row }) => (
         <div>
           <p className="font-mono font-semibold">{row.original.po_number}</p>
@@ -117,11 +110,13 @@ export default function PurchaseOrdersPage() {
     {
       accessorKey: 'supplier_name',
       header: 'Supplier',
+      enableSorting: true,
       cell: ({ row }) => <span className="font-medium">{row.original.supplier_name}</span>,
     },
     {
       id: 'received',
       header: 'Receiving Progress',
+      enableSorting: false,
       cell: ({ row }) => (
         <span className="text-xs font-medium">
           Received {row.original.received_units} of {row.original.total_units}
@@ -131,21 +126,25 @@ export default function PurchaseOrdersPage() {
     {
       accessorKey: 'status',
       header: 'Status',
+      enableSorting: true,
       cell: ({ row }) => <StatusBadge status={row.original.status} />,
     },
     {
       accessorKey: 'total_amount',
       header: 'PO Total',
+      enableSorting: true,
       cell: ({ row }) => <Money amount={row.original.total_amount} className="font-medium" />,
     },
     {
       accessorKey: 'paid_amount',
       header: 'Paid',
+      enableSorting: true,
       cell: ({ row }) => <Money amount={row.original.paid_amount} className="text-success" />,
     },
     {
       accessorKey: 'balance_owed',
       header: 'Balance Owed',
+      enableSorting: true,
       cell: ({ row }) => (
         <Money
           amount={row.original.balance_owed}
@@ -175,179 +174,126 @@ export default function PurchaseOrdersPage() {
         }
       />
 
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Search PO number or supplier..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPageIndex(0);
+              }}
+              className="pl-9"
+            />
+          </div>
+
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v as 'all' | POStatus);
+              setPageIndex(0);
+            }}
+          >
+            <SelectTrigger aria-label="Filter PO status" className="w-[180px]">
+              <SelectValue placeholder="All Statuses" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              {PO_STATUSES.map((st) => (
+                <SelectItem key={st} value={st}>
+                  {st}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={supplierFilter}
+            onValueChange={(v) => {
+              setSupplierFilter(v);
+              setPageIndex(0);
+            }}
+          >
+            <SelectTrigger aria-label="Filter by supplier" className="w-[190px]">
+              <SelectValue placeholder="All Suppliers" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Suppliers</SelectItem>
+              {suppliers.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <DateRangeFilter
+          preset={dateRange.preset}
+          startDate={dateRange.startDate}
+          endDate={dateRange.endDate}
+          onChange={(next) => {
+            setDateRange(next);
+            setPageIndex(0);
+          }}
+        />
+      </Card>
+
       <DataTable
         columns={columns}
         data={pos}
         isLoading={isLoading}
         isError={isError}
+        errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
         onRowClick={(po) => navigate(`/portal/purchase-orders/${po.id}`)}
-        emptyTitle="No purchase orders yet"
+        pageSize={PAGE_SIZE}
+        serverPagination={{
+          pageIndex,
+          totalCount,
+          onPageChange: setPageIndex,
+        }}
+        serverSorting={{
+          sorting,
+          onSortingChange: (next) => {
+            setSorting(next);
+            setPageIndex(0);
+          },
+        }}
+        emptyTitle="No purchase orders match your filters"
+        renderMobileCard={(po) => (
+          <Card className="p-4 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-mono font-semibold">{po.po_number}</p>
+                <p className="text-xs text-muted-foreground">
+                  {po.supplier_name} · {formatDate(po.ordered_at)}
+                </p>
+              </div>
+              <StatusBadge status={po.status} />
+            </div>
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-border">
+              <span>
+                Received {po.received_units} of {po.total_units}
+              </span>
+              <span>
+                Balance: <Money amount={po.balance_owed} className="font-semibold text-warning" />
+              </span>
+            </div>
+          </Card>
+        )}
       />
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Create Purchase Order</DialogTitle>
-            <DialogDescription>
-              Each unit ordered spawns an individual motorcycle record awaiting VIN confirmation in Receiving.
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              createMut.mutate();
-            }}
-            className="space-y-4"
-          >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>Supplier *</Label>
-                <Select value={supplierId} onValueChange={setSupplierId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Choose supplier..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {activeSuppliers.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Expected Arrival</Label>
-                <Input
-                  type="date"
-                  value={expectedAt}
-                  onChange={(e) => setExpectedAt(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>Order Lines</Label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    setLines((prev) => [
-                      ...prev,
-                      { model_id: '', quantity: 1, unit_cost_major: 350000, color: 'Ember Orange' },
-                    ])
-                  }
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Line
-                </Button>
-              </div>
-              {lines.map((line, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-1 gap-2 rounded-input border border-border p-3 sm:grid-cols-12 sm:items-end"
-                >
-                  <div className="sm:col-span-5 space-y-1">
-                    <Label>Model</Label>
-                    <Select
-                      value={line.model_id}
-                      onValueChange={(val) => {
-                        const mdl = activeModels.find((m) => m.id === val);
-                        setLines((prev) =>
-                          prev.map((row, i) =>
-                            i === idx
-                              ? {
-                                  ...row,
-                                  model_id: val,
-                                  unit_cost_major: mdl
-                                    ? Math.round(minorToMajor(mdl.default_price) * 0.78)
-                                    : row.unit_cost_major,
-                                }
-                              : row,
-                          ),
-                        );
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Model..." />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {activeModels.map((m) => (
-                          <SelectItem key={m.id} value={m.id}>
-                            {m.brand} {m.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="sm:col-span-2 space-y-1">
-                    <Label>Qty</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={line.quantity}
-                      onChange={(e) =>
-                        setLines((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, quantity: Number(e.target.value) } : row,
-                          ),
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-3 space-y-1">
-                    <Label>Unit Cost (ETB)</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      value={line.unit_cost_major}
-                      onChange={(e) =>
-                        setLines((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, unit_cost_major: Number(e.target.value) } : row,
-                          ),
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex justify-end">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label="Remove order line"
-                      disabled={lines.length === 1}
-                      onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <X className="h-4 w-4 text-danger" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Notes</Label>
-              <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={!supplierId || lines.some((l) => !l.model_id) || createMut.isPending}
-              >
-                {createMut.isPending ? 'Creating...' : 'Create Purchase Order'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {canEdit && (
+        <PurchaseOrderFormDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          mode="create"
+          onCreated={(created) => navigate(`/portal/purchase-orders/${created.id}`)}
+        />
+      )}
     </div>
   );
 }

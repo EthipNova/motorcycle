@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { Plus, Search } from 'lucide-react';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { calcCashCollected, calcRevenue, getCompletedSoldSales } from '@/lib/finance';
 import { formatDate, minorToMajor } from '@/lib/format';
 import { services } from '@/services';
-import type { SaleDTO, SaleStatus } from '@/types';
+import type { SaleDTO, SaleSortField, SaleStatus } from '@/types';
+import { useSalesList, useSalesReps } from './hooks';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { PermissionGate } from '@/components/common/PermissionGate';
@@ -27,6 +28,17 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
+const PAGE_SIZE = 15;
+
+const SORT_COLUMN_MAP: Record<string, SaleSortField> = {
+  sale_no: 'sale_no',
+  customer: 'customer_name',
+  final_price: 'final_price',
+  paid_amount: 'paid_amount',
+  balance_due: 'balance_due',
+  status: 'status',
+};
+
 export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean }) {
   const actor = usePortalUser();
   const navigate = useNavigate();
@@ -39,58 +51,77 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
     startDate?: string;
     endDate?: string;
   }>({ preset: 'all' });
+  const [pageIndex, setPageIndex] = useState(0);
+  const [sorting, setSorting] = useState<SortingState>([]);
 
   const isSalesRole = actor.role === 'sales' || onlyMine;
   const isReadOnlyCashier = actor.role === 'cashier';
   const canCreateSale = permissions.canCreateSale(actor.role);
 
-  const { data: sales = [], isLoading, isError, refetch } = useQuery({
-    queryKey: [
-      'sales',
-      actor.id,
-      actor.role,
-      onlyMine,
-      statusFilter,
-      soldByFilter,
-      dateRange.startDate,
-      dateRange.endDate,
-      search,
-    ],
-    queryFn: () =>
-      services.sales.list(actor, {
-        onlyMine: isSalesRole,
-        status: statusFilter === 'all' ? undefined : (statusFilter as SaleStatus),
-        soldBy: soldByFilter === 'all' ? undefined : soldByFilter,
-        startDate: dateRange.startDate,
-        endDate: dateRange.endDate,
-        search,
-      }),
+  const activeSort = sorting[0];
+  const sortBy: SaleSortField = activeSort
+    ? SORT_COLUMN_MAP[activeSort.id] ?? 'created_at'
+    : 'created_at';
+  const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
+
+  const {
+    data: pagedResult,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useSalesList({
+    onlyMine: isSalesRole ? true : undefined,
+    status: statusFilter === 'all' ? undefined : (statusFilter as SaleStatus),
+    soldBy: !isSalesRole && soldByFilter !== 'all' ? soldByFilter : undefined,
+    startDate: dateRange.startDate,
+    endDate: dateRange.endDate,
+    search: search.trim() || undefined,
+    sortBy,
+    sortDir,
+    page: pageIndex,
+    pageSize: PAGE_SIZE,
   });
 
-  const { data: reps = [] } = useQuery({
-    queryKey: ['sales-reps', actor.id],
-    queryFn: () => services.users.listSalesReps(actor),
-    enabled: !isSalesRole,
+  const sales = pagedResult?.items ?? [];
+  const totalCount = pagedResult?.totalCount ?? 0;
+
+  const { data: reps = [] } = useSalesReps(!isSalesRole);
+
+  const { data: ownSummarySales = [] } = useQuery({
+    queryKey: ['sales', 'own-summary', actor.id, actor.role, dateRange.startDate, dateRange.endDate],
+    queryFn: () =>
+      services.sales.list(actor, {
+        onlyMine: true,
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+      }),
+    enabled: isSalesRole,
   });
 
   // For own-sales summary strip
   const { data: ownPayments = [] } = useQuery({
-    queryKey: ['payments', 'own-summary', actor.id],
-    queryFn: () => services.payments.list(actor, { startDate: dateRange.startDate, endDate: dateRange.endDate }),
+    queryKey: ['payments', 'own-summary', actor.id, actor.role, dateRange.startDate, dateRange.endDate],
+    queryFn: () =>
+      services.payments.list(actor, {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+      }),
     enabled: isSalesRole,
   });
 
   const ownMetrics = useMemo(() => {
     if (!isSalesRole) return null;
-    const rawLike = sales.map((s) => ({
+    const rawLike = ownSummarySales.map((s) => ({
       ...s,
+      plan_type: s.plan_type ?? ('full' as const),
       bike_cost_at_sale: 0,
     }));
     const soldCount = getCompletedSoldSales(rawLike, []).length;
     const revenue = calcRevenue(rawLike, []);
     const collected = calcCashCollected(ownPayments);
     return { soldCount, revenue, collected };
-  }, [isSalesRole, sales, ownPayments]);
+  }, [isSalesRole, ownSummarySales, ownPayments]);
 
   const columns: ColumnDef<SaleDTO, unknown>[] = [
     {
@@ -106,6 +137,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
     {
       id: 'customer',
       header: 'Customer',
+      enableSorting: true,
       cell: ({ row }) => (
         <div>
           <p className="font-medium">{row.original.customer_name}</p>
@@ -116,6 +148,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
     {
       id: 'bike',
       header: 'Motorcycle',
+      enableSorting: false,
       cell: ({ row }) => (
         <div>
           <p className="font-medium">{row.original.bike_label}</p>
@@ -146,15 +179,26 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
     {
       id: 'status',
       header: 'Status',
-      cell: ({ row }) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge status={row.original.status} />
-          {row.original.discount_approval_status === 'Pending' && (
-            <StatusBadge status="Pending" label="Discount Pending" />
-          )}
-          {row.original.has_overdue_installment && <StatusBadge status="Overdue" />}
-        </div>
-      ),
+      enableSorting: true,
+      cell: ({ row }) => {
+        const awaitingFirstPayment =
+          row.original.status === 'Active' &&
+          !row.original.plan_type &&
+          row.original.paid_amount === 0 &&
+          row.original.discount_approval_status !== 'Pending';
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={row.original.status} />
+            {row.original.discount_approval_status === 'Pending' && (
+              <StatusBadge status="Pending" label="Awaiting discount approval" />
+            )}
+            {awaitingFirstPayment && (
+              <StatusBadge status="Due" label="Awaiting first payment" />
+            )}
+            {row.original.has_overdue_installment && <StatusBadge status="Overdue" />}
+          </div>
+        );
+      },
     },
   ];
 
@@ -177,7 +221,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
                 getExcelSheets={() => [
                   {
                     name: 'My Sales',
-                    rows: sales.map((s) => ({
+                    rows: (ownSummarySales.length > 0 ? ownSummarySales : sales).map((s) => ({
                       SaleNo: s.sale_no,
                       Date: formatDate(s.created_at),
                       Customer: s.customer_name,
@@ -241,7 +285,10 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
             preset={dateRange.preset}
             startDate={dateRange.startDate}
             endDate={dateRange.endDate}
-            onChange={setDateRange}
+            onChange={(next) => {
+              setDateRange(next);
+              setPageIndex(0);
+            }}
           />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -250,12 +297,21 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
             <Input
               placeholder="Search customer, VIN, sale or receipt..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPageIndex(0);
+              }}
               className="pl-9"
             />
           </div>
 
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select
+            value={statusFilter}
+            onValueChange={(val) => {
+              setStatusFilter(val);
+              setPageIndex(0);
+            }}
+          >
             <SelectTrigger>
               <SelectValue placeholder="All statuses" />
             </SelectTrigger>
@@ -269,7 +325,13 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
           </Select>
 
           {!isSalesRole && (
-            <Select value={soldByFilter} onValueChange={setSoldByFilter}>
+            <Select
+              value={soldByFilter}
+              onValueChange={(val) => {
+                setSoldByFilter(val);
+                setPageIndex(0);
+              }}
+            >
               <SelectTrigger>
                 <SelectValue placeholder="All sales reps" />
               </SelectTrigger>
@@ -289,9 +351,23 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
       <DataTable
         columns={columns}
         data={sales}
+        pageSize={PAGE_SIZE}
         isLoading={isLoading}
         isError={isError}
+        errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
+        serverPagination={{
+          pageIndex,
+          totalCount,
+          onPageChange: setPageIndex,
+        }}
+        serverSorting={{
+          sorting,
+          onSortingChange: (next) => {
+            setSorting(next);
+            setPageIndex(0);
+          },
+        }}
         onRowClick={(s) => navigate(`/portal/sales/${s.id}`)}
         emptyTitle={isSalesRole ? 'No sales found' : 'No sales match your filters'}
         emptyDescription={
@@ -321,6 +397,15 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
               </div>
               <div className="flex flex-col items-end gap-1">
                 <StatusBadge status={s.status} />
+                {s.discount_approval_status === 'Pending' && (
+                  <StatusBadge status="Pending" label="Awaiting discount approval" />
+                )}
+                {s.status === 'Active' &&
+                  !s.plan_type &&
+                  s.paid_amount === 0 &&
+                  s.discount_approval_status !== 'Pending' && (
+                    <StatusBadge status="Due" label="Awaiting first payment" />
+                  )}
                 {s.has_overdue_installment && <StatusBadge status="Overdue" />}
               </div>
             </div>

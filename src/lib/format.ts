@@ -78,3 +78,31 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** Returns current calendar date (YYYY-MM-DD) in Africa/Addis_Ababa timezone (UTC+3). */
+export function formatAddisAbabaDateISO(date = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Addis_Ababa',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fallback below
+  }
+  const shifted = new Date(date.getTime() + 3 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/** Converts a YYYY-MM-DD payment date into a non-future ISO timestamp in Africa/Addis_Ababa. */
+export function toAddisAbabaPaidAtISO(dateStr?: string): string {
+  const today = formatAddisAbabaDateISO();
+  if (!dateStr || dateStr.trim() === '' || dateStr.trim() === today) {
+    return new Date().toISOString();
+  }
+  return `${dateStr.trim()}T12:00:00+03:00`;
+}

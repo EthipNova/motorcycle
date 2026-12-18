@@ -161,6 +161,9 @@ export function useMotorcycleMutations() {
     qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
     qc.invalidateQueries({ queryKey: ['receiving'] });
     qc.invalidateQueries({ queryKey: ['purchase-orders'] });
+    qc.invalidateQueries({ queryKey: ['purchase-order'] });
+    qc.invalidateQueries({ queryKey: ['suppliers'] });
+    qc.invalidateQueries({ queryKey: ['supplier'] });
     qc.invalidateQueries({ queryKey: ['dashboard'] });
     qc.invalidateQueries({ queryKey: ['audit-logs'] });
   };

@@ -72,6 +72,7 @@ export default function LeadsPage() {
   const navigate = useNavigate();
   const isSupabaseLeads = appConfig.dataSources.leads === 'supabase';
   const canConvertLead = !isSupabaseLeads || appConfig.dataSources.customers === 'supabase';
+  const canStartSaleFromLead = appConfig.dataSources.leads === appConfig.dataSources.sales;
   const localToday = formatLocalDateISO();
 
   const [statusFilter, setStatusFilter] = useState<'all' | LeadStatus>('all');
@@ -495,13 +496,35 @@ export default function LeadsPage() {
                         </p>
                       )}
                       {activeLead.status === 'Converted' && activeLead.converted_customer_id && (
-                        <div className="pt-2">
+                        <div className="pt-2 flex flex-wrap gap-2">
                           <Button asChild size="sm" variant="outline" className="bg-white text-foreground">
                             <Link to={`/portal/customers/${activeLead.converted_customer_id}`}>
                               <ExternalLink className="h-3.5 w-3.5" />
                               View Customer Profile
                             </Link>
                           </Button>
+                          {canStartSaleFromLead ? (
+                            <Button asChild size="sm">
+                              <Link to={`/portal/sales/new?customerId=${activeLead.converted_customer_id}`}>
+                                <ShoppingBag className="h-3.5 w-3.5" />
+                                Start Sale
+                              </Link>
+                            </Button>
+                          ) : (
+                            <Tooltip delayDuration={120}>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                                  <Button size="sm" disabled>
+                                    <ShoppingBag className="h-3.5 w-3.5" />
+                                    Start Sale
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Sales is not connected to the database yet
+                              </TooltipContent>
+                            </Tooltip>
+                          )}
                         </div>
                       )}
                     </div>
@@ -554,21 +577,21 @@ export default function LeadsPage() {
                           </TooltipContent>
                         </Tooltip>
                       )}
-                      {isSupabaseLeads && (
-                        <Tooltip delayDuration={120}>
-                          <TooltipTrigger asChild>
-                            <span tabIndex={0} className="inline-flex cursor-not-allowed">
-                              <Button variant="secondary" disabled>
-                                <ShoppingBag className="h-4 w-4" />
-                                Start Sale
-                              </Button>
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            Sales is not connected to the database yet
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
+                      <Tooltip delayDuration={120}>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                            <Button variant="secondary" disabled>
+                              <ShoppingBag className="h-4 w-4" />
+                              Start Sale
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {canStartSaleFromLead
+                            ? 'Convert this lead to a customer first before starting a sale'
+                            : 'Sales is not connected to the database yet'}
+                        </TooltipContent>
+                      </Tooltip>
                       <Button
                         variant="outline"
                         className="text-danger hover:text-danger"

@@ -31,7 +31,18 @@ export const appConfig = {
     models: 'supabase' as 'supabase' | 'mock',
     leads: 'supabase' as 'supabase' | 'mock',
     customers: 'supabase' as 'supabase' | 'mock',
+    sales: 'supabase' as 'supabase' | 'mock',
+    returns: 'supabase' as 'supabase' | 'mock',
+    purchasing: 'supabase' as 'supabase' | 'mock',
   },
 } as const;
+
+export function isReturnsSupabaseEnabled(): boolean {
+  return appConfig.dataSources.returns === 'supabase' && appConfig.dataSources.sales === 'supabase';
+}
+
+export function isPurchasingSupabaseEnabled(): boolean {
+  return appConfig.dataSources.purchasing === 'supabase';
+}
 
 export type AppConfig = typeof appConfig;

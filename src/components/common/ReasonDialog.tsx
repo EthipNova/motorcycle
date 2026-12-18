@@ -83,7 +83,7 @@ export function ReasonDialog({
           </div>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="space-y-4">
           {extraContent}
           <div className="space-y-1.5">
             <Label htmlFor="reason-input">

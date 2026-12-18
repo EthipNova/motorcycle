@@ -242,6 +242,8 @@ export interface WarrantyClaim {
   status: WarrantyClaimStatus;
   resolution_note?: string;
   logged_by: string;
+  logged_by_name?: string;
+  created_at?: string;
   updated_at: string;
 }
 
@@ -268,7 +270,7 @@ export interface ReturnRecord {
   reason: string;
   condition: string;
   refund_amount: number;
-  refund_method: PaymentMethod;
+  refund_method?: PaymentMethod;
   requested_by: string;
   approved_by?: string;
   rejection_reason?: string;

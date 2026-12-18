@@ -60,10 +60,12 @@ export default function InventoryListPage() {
   const [sorting, setSorting] = useState<SortingState>([]);
 
   const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
+  const isStartSaleDisabled = appConfig.dataSources.inventory !== appConfig.dataSources.sales;
   const canSeePrices = permissions.canViewPrices(actor.role);
   const canSeeCost = permissions.canViewInventoryCost(actor.role);
   const canSeeAllStatuses = permissions.canViewAllBikeStatuses(actor.role);
   const canStartSale = permissions.canCreateSale(actor.role);
+  const canViewPOs = permissions.canViewPurchaseOrders(actor.role);
 
   const activeSort = sorting[0];
   const sortBy = activeSort ? SORT_COLUMN_MAP[activeSort.id] ?? 'created_at' : 'created_at';
@@ -101,7 +103,7 @@ export default function InventoryListPage() {
     : (['In Stock', 'Reserved'] as MotorcycleStatus[]);
 
   const renderStartSaleAction = (bikeId: string) => {
-    if (isSupabaseInventory) {
+    if (isStartSaleDisabled) {
       return (
         <Tooltip delayDuration={120}>
           <TooltipTrigger asChild>
@@ -112,7 +114,11 @@ export default function InventoryListPage() {
               </Button>
             </span>
           </TooltipTrigger>
-          <TooltipContent>Sales is not connected to the database yet</TooltipContent>
+          <TooltipContent>
+            {isSupabaseInventory
+              ? 'Sales is not connected to the database yet'
+              : 'Inventory and Sales use different data sources'}
+          </TooltipContent>
         </Tooltip>
       );
     }
@@ -145,7 +151,25 @@ export default function InventoryListPage() {
             <p className="font-semibold text-foreground truncate">
               {row.original.brand} {row.original.model_name}
             </p>
-            <p className="font-mono text-xs text-muted-foreground">{row.original.vin}</p>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
+              <span>{row.original.vin}</span>
+              {row.original.po_number && (
+                <>
+                  <span>·</span>
+                  {canViewPOs && row.original.po_id ? (
+                    <Link
+                      to={`/portal/purchase-orders/${row.original.po_id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-medium text-ember hover:underline"
+                    >
+                      {row.original.po_number}
+                    </Link>
+                  ) : (
+                    <span>{row.original.po_number}</span>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
       ),
@@ -236,7 +260,10 @@ export default function InventoryListPage() {
             <Eye className="h-3.5 w-3.5" />
             View
           </Button>
-          {canStartSale && row.original.status === 'In Stock' && renderStartSaleAction(row.original.id)}
+          {canStartSale &&
+            row.original.status === 'In Stock' &&
+            !row.original.open_sale_id &&
+            renderStartSaleAction(row.original.id)}
         </div>
       ),
     },
@@ -418,7 +445,25 @@ export default function InventoryListPage() {
                   </p>
                   <StatusBadge status={b.status} />
                 </div>
-                <p className="font-mono text-xs text-muted-foreground">{b.vin}</p>
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                  <span>{b.vin}</span>
+                  {b.po_number && (
+                    <>
+                      <span>·</span>
+                      {canViewPOs && b.po_id ? (
+                        <Link
+                          to={`/portal/purchase-orders/${b.po_id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-medium text-ember hover:underline"
+                        >
+                          {b.po_number}
+                        </Link>
+                      ) : (
+                        <span>{b.po_number}</span>
+                      )}
+                    </>
+                  )}
+                </div>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {b.color} · {b.year} · {b.location}
                 </p>
@@ -433,7 +478,10 @@ export default function InventoryListPage() {
                 </span>
               )}
               <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                {canStartSale && b.status === 'In Stock' && renderStartSaleAction(b.id)}
+                {canStartSale &&
+                  b.status === 'In Stock' &&
+                  !b.open_sale_id &&
+                  renderStartSaleAction(b.id)}
               </div>
             </div>
           </Card>

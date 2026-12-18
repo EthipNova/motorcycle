@@ -3,9 +3,9 @@
 ORNIX is a **frontend** Motorcycle Dealership Management System featuring two synchronized interfaces:
 
 1. **Public Dealership Website (`/`)** — read-only showroom browsing, motorcycle detail & inquiry/visit booking (`Leads`), online warranty lookup by VIN + phone, and showroom contact page (mock layer). Never exposes cost, profit, VINs, or customer data.
-2. **Private Staff Portal (`/portal`)** — role-based dealership workspace supporting five distinct staff roles (`Owner`, `Manager`, `Sales Staff`, `Cashier / Accountant`, `Storekeeper`). **Authentication (`public.profiles`), Inventory, Models, Leads, and Customers now use real Supabase**, while **all other operational modules still use the mock service layer**.
+2. **Private Staff Portal (`/portal`)** — role-based dealership workspace supporting five distinct staff roles (`Owner`, `Manager`, `Sales Staff`, `Cashier / Accountant`, `Storekeeper`). **Authentication (`public.profiles`), Inventory, Models, Leads, Customers, Sales, Payments, Returns, Warranty, Approvals (Discounts + Returns), Suppliers, Purchase Orders, and Receiving now use real Supabase**, while **Expenses, Dashboard, Reports, Users, Audit Log, and the Public website still use the mock service layer**.
 
-> **Scope Note (Auth + Inventory + Models + Leads + Customers on Supabase):** Login/session (`supabase.auth` + `public.profiles`), Inventory (`inventory`, `inventory_events`, lookups, and Inventory RPCs), Models (`models_admin` and `models_*` RPCs), Leads (`leads_admin`, `lead_follow_ups`, `leads_*` RPCs, and lead-to-customer conversion via `leads_convert_to_customer`), and Customers (`customers_admin`, `customer_follow_ups`, `customer_purchases`, `customer_payments`, `customer_warranties`, and `customers_*` RPCs) run against Supabase. Sales (including Sales wizard quick-create/customer picker and Start Sale buttons), Payments, Returns, Purchasing, Expenses, Reports, Users, Audit Log, Public showroom, and file/photo storage (Inventory documents, Model photos, Customer ID photos) continue using mock data (`ornix_mock_db_v1`) or remain disabled until their modules connect to Supabase. Client-side route/UI guards are convenience only; database views and RPC functions enforce real row/column security.
+> **Scope Note (Auth + Inventory + Models + Leads + Customers + Sales + Payments + Returns + Warranty + Approvals + Purchasing + Receiving on Supabase):** Login/session (`supabase.auth` + `public.profiles`), Inventory (`inventory`, `inventory_events`, lookups, and Inventory RPCs), Models (`models_admin` and `models_*` RPCs), Leads (`leads_admin`, `lead_follow_ups`, `leads_*` RPCs, and `leads_convert_to_customer`), Customers (`customers_admin`, `customer_follow_ups`, `customer_purchases`, `customer_payments`, `customer_warranties`, and `customers_*` RPCs), Sales/Payments/Discount Approvals (`sales_admin`, `sale_installments`, `sale_payments`, `sale_eligible_bikes`, `sales_create`, `sales_record_payment`, `sales_decide_discount`, `sales_cancel`, and `payments_summary`), Returns/Warranty (`returns_admin`, `returns_store_queue`, `warranties_admin`, `warranty_claims_admin`, and `returns_*` / `warranty_*` RPCs), and Suppliers/Purchase Orders/Receiving (`suppliers_admin`, `purchase_orders_admin`, `purchase_order_lines_admin`, `purchase_order_bikes`, `supplier_payments_admin`, `receiving_queue`, `suppliers_*` / `purchasing_*` / `receiving_receive_bike` RPCs, plus `inventory_change_status`) run against Supabase. Expenses, Reports, Dashboard, Users, Audit Log, the Public website (including public Warranty Check), and file/photo storage (Inventory documents, Model photos, Customer ID photos, Supplier & PO attachments) continue using mock data (`ornix_mock_db_v1`) or remain disabled until their modules connect to Supabase. Client-side route/UI guards are convenience only; database views and RPC functions enforce real row/column security.
 
 ---
 
@@ -39,7 +39,7 @@ Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANO
 src/
 ├── app/                   # Router layouts (PublicLayout, PortalLayout), PortalRouteGuard, AppProviders
 ├── config/
-│   ├── app.ts             # Currency (ETB), phone (+251), feature & demo flags, and dataSources.{inventory,models,leads,customers} switches
+│   ├── app.ts             # Currency (ETB), phone (+251), feature & demo flags, and dataSources.{inventory,models,leads,customers,sales,returns,purchasing} switches
 │   ├── permissions.ts     # Single source of truth for route guards, actions, and field masking
 │   ├── navigation.ts      # Role-scoped sidebar menus (Sales Staff: Inventory, Customers, My Sales)
 │   └── strings.ts         # Centralized UI strings and formula tooltips
@@ -47,9 +47,9 @@ src/
 ├── lib/                   # Supabase client singleton (supabase.ts), finance engine, formatting, export, motion presets
 ├── services/
 │   ├── api/               # Domain service interfaces (OrnixServices)
-│   ├── supabase/          # Supabase AuthService + Supabase Inventory, Models, Leads, Customers services & mappers
+│   ├── supabase/          # Supabase AuthService + Inventory, Models, Leads, Customers, Sales/Payments, Returns/Warranty & Purchasing services & mappers
 │   ├── mock/              # Seed data, localStorage persistence, business rules, DTO masking, temporary actorBridge.ts
-│   └── index.ts           # Routes auth, inventory, models, leads & customers (configurable) to Supabase; others to mock layer
+│   └── index.ts           # Routes auth & connected modules (configurable) to Supabase; others to mock layer
 ├── store/                 # Zustand auth session store
 ├── components/            # UI primitives, DataTable, ReceiptView, Timeline, ReasonDialog, BikeIllustration
 └── features/              # public, auth, dashboard, inventory, models, leads, customers, sales,
@@ -91,6 +91,9 @@ docs/
 - `models` (default `'supabase'`): `models_admin`, plus `models_create`, `models_update`, `models_set_active`.
 - `leads` (default `'supabase'`): `leads_admin`, `lead_follow_ups`, plus `leads_update`, `leads_close`, `leads_add_follow_up`, `leads_complete_follow_up`, `leads_convert_to_customer`.
 - `customers` (default `'supabase'`): `customers_admin`, `customer_follow_ups`, `customer_purchases`, `customer_payments`, `customer_warranties`, plus `customers_create`, `customers_update`, `customers_add_follow_up`, `customers_complete_follow_up`.
+- `sales` (default `'supabase'`): covers Sales, My Sales, New Sale wizard, Payments & Receipts, and Discount Approvals together (`sales_admin`, `sale_installments`, `sale_payments`, `sale_eligible_bikes`, plus `sales_create`, `sales_record_payment`, `sales_decide_discount`, `sales_cancel`, `payments_summary`).
+- `returns` (default `'supabase'`): covers Returns, Storekeeper inspection queue, Warranty & Claims, and the Returns tab in Approvals (`returns_admin`, `returns_store_queue`, `warranties_admin`, `warranty_claims_admin`, plus `returns_request`, `returns_decide`, `returns_inspect`, `returns_link_exchange`, `warranty_add_claim`, `warranty_update_claim`). Requires `sales` to also be `'supabase'`; otherwise Returns/Warranty behave on mock data automatically.
+- `purchasing` (default `'supabase'`): covers Suppliers, Purchase Orders, Supplier Payments, and Receiving (`suppliers_admin`, `purchase_orders_admin`, `purchase_order_lines_admin`, `purchase_order_bikes`, `supplier_payments_admin`, `receiving_queue`, plus `suppliers_create`, `suppliers_update`, `suppliers_set_active`, `purchasing_create_po`, `purchasing_update_po`, `purchasing_set_po_status`, `purchasing_record_payment`, `receiving_receive_bike`, and `inventory_change_status`).
 
 To temporarily roll back any connected module to mock data without touching UI components, set its flag to `'mock'`:
 
@@ -100,12 +103,15 @@ dataSources: {
   models: 'mock',
   leads: 'mock',
   customers: 'mock',
+  sales: 'mock',
+  returns: 'mock',
+  purchasing: 'mock',
 }
 ```
 
 ## Replacing the Remaining Mock Modules With Supabase
 
-Authentication (`services.auth`), Inventory (`services.motorcycles`), Models (`services.models`), Leads (`services.leads`), and Customers (`services.customers`) already use Supabase. Remaining UI components and TanStack Query hooks communicate through `src/services/api/interfaces.ts` via `src/services/index.ts`.
+Authentication (`services.auth`), Inventory (`services.motorcycles`), Models (`services.models`), Leads (`services.leads`), Customers (`services.customers`), Sales (`services.sales`), Payments (`services.payments`), Returns (`services.returns`), Warranty (`services.warranties`), Approvals, Suppliers, Purchase Orders, and Receiving (`services.purchasing`) already use Supabase. Remaining UI components (Expenses, Dashboard, Reports, Users, Audit Log, Public site including public Warranty Check) communicate through `src/services/api/interfaces.ts` via `src/services/index.ts`.
 
 1. Migrate domain services (`PublicService`, `ModelService`, `MotorcycleService`, `LeadService`, `CustomerService`, `SalesService`, `PaymentService`, `ReturnService`, `WarrantyService`, `PurchasingService`, `ExpenseService`, `DashboardAndReportService`, `UserService`, `AuditService`) to Supabase queries/RPCs governed by RLS.
 2. Remove the temporary `src/services/mock/actorBridge.ts` wrapper in `src/services/index.ts` as modules migrate to real Supabase Auth user UUIDs.

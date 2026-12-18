@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ServiceError } from '@/services/mock/store';
 import ForbiddenPage from '@/features/auth/ForbiddenPage';
 import {
@@ -10,17 +10,35 @@ import {
   Check,
   CreditCard,
   Printer,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { appConfig, isReturnsSupabaseEnabled } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { triggerPrintPdf } from '@/lib/export';
-import { formatDate, formatDateTime, majorToMinor, minorToMajor } from '@/lib/format';
+import { generateInstallmentSchedule } from '@/lib/finance';
+import {
+  formatAddisAbabaDateISO,
+  formatDate,
+  formatDateTime,
+  majorToMinor,
+  minorToMajor,
+  toAddisAbabaPaidAtISO,
+} from '@/lib/format';
 import { services } from '@/services';
-import type { PaymentEnrichedDTO, PaymentMethod } from '@/types';
+import { getReturnStatusDisplayLabel } from '@/services/supabase/returnsAndWarrantyMapper';
+import type {
+  InstallmentInterval,
+  PaymentEnrichedDTO,
+  PaymentMethod,
+  SalePlanType,
+} from '@/types';
+import { usePaymentMutations } from '@/features/payments/hooks';
+import { useReturnMutations, useSaleReturns } from '@/features/returns/hooks';
+import { useSaleDetail, useSaleMutations } from './hooks';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ReasonDialog } from '@/components/common/ReasonDialog';
@@ -47,101 +65,80 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 
 export default function SaleDetailPage() {
   const { id } = useParams();
   const actor = usePortalUser();
+  const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const isSupabaseSales = appConfig.dataSources.sales === 'supabase';
+  const isReturnsReady = !isSupabaseSales || isReturnsSupabaseEnabled();
+  const locationState =
+    (location.state as { exchangeLinkReturnId?: string; exchangeLinkError?: string } | null) ??
+    null;
 
   const [payOpen, setPayOpen] = useState(false);
   const [payMajor, setPayMajor] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('bank');
   const [payRef, setPayRef] = useState('');
+  const [payDate, setPayDate] = useState(() => formatAddisAbabaDateISO());
   const [payNote, setPayNote] = useState('');
+  const [planType, setPlanType] = useState<SalePlanType>('full');
+  const [instCount, setInstCount] = useState('3');
+  const [instInterval, setInstInterval] = useState<InstallmentInterval>('monthly');
+  const [firstDueDate, setFirstDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return formatAddisAbabaDateISO(d);
+  });
+  const [payFieldErrors, setPayFieldErrors] = useState<Record<string, string>>({});
+  const [payFormError, setPayFormError] = useState<string | null>(null);
 
   const [receiptModal, setReceiptModal] = useState<PaymentEnrichedDTO | null>(null);
   const [rejectDiscountOpen, setRejectDiscountOpen] = useState(false);
   const [cancelSaleOpen, setCancelSaleOpen] = useState(false);
   const [cancelRefundMethod, setCancelRefundMethod] = useState<PaymentMethod>('cash');
 
-  const { data: sale, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['sale', id, actor.id, actor.role],
-    queryFn: () => services.sales.getById(actor, id!),
-    enabled: Boolean(id),
-  });
+  const { data: sale, isLoading, isError, error, refetch } = useSaleDetail(id);
 
-  const { data: payments = [] } = useQuery({
-    queryKey: ['payments', 'sale', id, actor.id],
+  const saleReturnsQuery = useSaleReturns(id);
+  const returnsForSale = saleReturnsQuery.data ?? [];
+
+  const paymentsQuery = useQuery({
+    queryKey: ['payments', 'sale', id, actor.id, actor.role],
     queryFn: () => services.payments.list(actor, { saleId: id }),
     enabled: Boolean(id) && permissions.canRecordPayment(actor.role),
   });
+  const payments = paymentsQuery.data ?? [];
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['sale', id] });
-    qc.invalidateQueries({ queryKey: ['sales'] });
-    qc.invalidateQueries({ queryKey: ['payments'] });
-    qc.invalidateQueries({ queryKey: ['motorcycles'] });
-    qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
-    qc.invalidateQueries({ queryKey: ['warranties'] });
-    qc.invalidateQueries({ queryKey: ['customers'] });
-    qc.invalidateQueries({ queryKey: ['dashboard'] });
-    qc.invalidateQueries({ queryKey: ['audit-logs'] });
-  };
+  const { approveDiscount, rejectDiscount, cancelSale } = useSaleMutations(id);
+  const { recordPayment } = usePaymentMutations();
+  const { linkExchangeSale } = useReturnMutations({ saleId: id });
+  const [exchangeRetryDismissed, setExchangeRetryDismissed] = useState(false);
+  const [exchangeLinkRetryErr, setExchangeLinkRetryErr] = useState<string | null>(
+    locationState?.exchangeLinkError ?? null,
+  );
 
-  const approveDiscMut = useMutation({
-    mutationFn: () => services.sales.approveDiscount(actor, id!),
-    onSuccess: () => {
-      invalidate();
-      toast.success('Discount approved. Payments are now enabled.');
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approval failed.'),
-  });
-
-  const rejectDiscMut = useMutation({
-    mutationFn: (reason: string) => services.sales.rejectDiscount(actor, id!, reason),
-    onSuccess: () => {
-      invalidate();
-      setRejectDiscountOpen(false);
-      toast.success('Discount rejected; price reverted to list price.');
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Rejection failed.'),
-  });
-
-  const cancelMut = useMutation({
-    mutationFn: (reason: string) =>
-      services.sales.cancelSale(actor, id!, reason, cancelRefundMethod),
-    onSuccess: () => {
-      invalidate();
-      setCancelSaleOpen(false);
-      toast.success('Sale cancelled and motorcycle returned to In Stock.');
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Cancellation failed.'),
-  });
-
-  const recordPayMut = useMutation({
-    mutationFn: () =>
-      services.payments.recordPayment(actor, {
-        sale_id: id!,
-        amount: majorToMinor(Number(payMajor)),
-        method: payMethod,
-        reference_no: payRef.trim() || undefined,
-        note: payNote.trim() || undefined,
-      }),
-    onSuccess: (res) => {
-      invalidate();
-      setPayOpen(false);
-      setPayRef('');
-      setPayNote('');
-      setReceiptModal(res.payment);
-      if (res.warranty_created) {
-        toast.success('Final payment received — Motorcycle Sold & Warranty Activated!');
-      } else {
-        toast.success('Payment recorded and receipt generated.');
-      }
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Payment failed.'),
-  });
+  const payAmountMinor = majorToMinor(Number(payMajor) || 0);
+  const needsPlanSelection = Boolean(sale && !sale.plan_type);
+  const installmentPreview = useMemo(() => {
+    if (!sale || !needsPlanSelection || planType !== 'installments') return [];
+    const financed = Math.max(0, sale.balance_due - Math.max(0, payAmountMinor));
+    return generateInstallmentSchedule({
+      amountToFinance: financed,
+      installmentCount: Math.max(2, Number(instCount) || 2),
+      interval: instInterval,
+      firstDueDate,
+    });
+  }, [sale, needsPlanSelection, planType, payAmountMinor, instCount, instInterval, firstDueDate]);
 
   if (isLoading) return <PageSkeleton rows={5} />;
   if (error instanceof ServiceError && error.status === 403) {
@@ -151,7 +148,9 @@ export default function SaleDetailPage() {
     return (
       <ErrorState
         title="Sale not found"
-        message="Unable to load sale record or access restricted."
+        message={
+          error instanceof Error ? error.message : 'Unable to load sale record or access restricted.'
+        }
         onRetry={() => refetch()}
       />
     );
@@ -171,10 +170,115 @@ export default function SaleDetailPage() {
     permissions.canCancelSale(actor.role) &&
     (sale.status === 'Reserved' || sale.status === 'Active');
 
+  const openSaleReturn = returnsForSale.find(
+    (r) => r.status === 'Pending' || r.status === 'Approved',
+  );
+  const latestSaleReturn = returnsForSale[0];
+
+  const isReturnEligibleSale =
+    sale.status === 'Completed' ||
+    ((sale.status === 'Reserved' || sale.status === 'Active') && sale.paid_amount > 0);
+
   const canStartReturn =
     permissions.canRequestReturn(actor.role) &&
-    sale.status === 'Completed' &&
-    !sale.return_id;
+    isReturnEligibleSale &&
+    !sale.return_id &&
+    !openSaleReturn;
+
+  const awaitingFirstPayment =
+    sale.status === 'Active' &&
+    !sale.plan_type &&
+    sale.paid_amount === 0 &&
+    sale.discount_approval_status !== 'Pending';
+
+  const todayISO = formatAddisAbabaDateISO();
+  const displayWarrantyStatus = (() => {
+    if (!sale.warranty_status && !sale.warranty_id) return null;
+    if (sale.warranty_status === 'voided') return 'Voided';
+    if (sale.warranty_end_date && sale.warranty_end_date < todayISO) return 'Expired';
+    return 'Active';
+  })();
+
+  const openRecordPaymentDialog = () => {
+    const fullMajor = String(minorToMajor(sale.balance_due));
+    setPayMajor(fullMajor);
+    setPayMethod('bank');
+    setPayRef('');
+    setPayDate(formatAddisAbabaDateISO());
+    setPayNote('');
+    setPlanType('full');
+    setPayFieldErrors({});
+    setPayFormError(null);
+    setPayOpen(true);
+  };
+
+  const handleSubmitPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (recordPayment.isPending) return;
+    setPayFieldErrors({});
+    setPayFormError(null);
+
+    if (!Number.isFinite(payAmountMinor) || payAmountMinor <= 0) {
+      setPayFieldErrors({ amount: 'Payment amount must be greater than 0.' });
+      return;
+    }
+    if (payAmountMinor > sale.balance_due) {
+      setPayFieldErrors({
+        amount: `Payment cannot exceed remaining balance (${minorToMajor(sale.balance_due).toLocaleString()} ETB).`,
+      });
+      return;
+    }
+    if ((payMethod === 'bank' || payMethod === 'mobile') && !payRef.trim()) {
+      setPayFieldErrors({ reference_no: `Reference number is required for ${payMethod} payments.` });
+      return;
+    }
+    if (payDate > formatAddisAbabaDateISO()) {
+      setPayFieldErrors({ paid_at: 'Payment date cannot be in the future.' });
+      return;
+    }
+    if (needsPlanSelection && planType === 'full' && payAmountMinor !== sale.balance_due) {
+      setPayFieldErrors({ amount: 'Full payment must pay the entire remaining balance.' });
+      return;
+    }
+    if (needsPlanSelection && planType === 'deposit' && payAmountMinor >= sale.balance_due) {
+      setPayFieldErrors({ amount: 'Deposit must be less than the total balance (or choose Full).' });
+      return;
+    }
+
+    try {
+      const res = await recordPayment.mutateAsync({
+        sale_id: sale.id,
+        amount: payAmountMinor,
+        method: payMethod,
+        reference_no: payRef.trim() || undefined,
+        paid_at: toAddisAbabaPaidAtISO(payDate),
+        note: payNote.trim() || undefined,
+        ...(needsPlanSelection
+          ? {
+              plan_type: planType,
+              ...(planType === 'installments'
+                ? {
+                    installment_count: Number(instCount) || 2,
+                    interval: instInterval,
+                    first_due_date: firstDueDate,
+                  }
+                : {}),
+            }
+          : {}),
+      });
+      qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
+      setPayOpen(false);
+      setPayRef('');
+      setPayNote('');
+      setReceiptModal(res.payment);
+    } catch (err) {
+      if (err instanceof ServiceError && err.field) {
+        setPayFieldErrors({ [err.field]: err.message });
+      } else {
+        setPayFormError(err instanceof Error ? err.message : 'Payment failed.');
+      }
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -182,7 +286,7 @@ export default function SaleDetailPage() {
         <Button asChild variant="ghost" size="sm">
           <Link to={actor.role === 'sales' ? '/portal/my-sales' : '/portal/sales'}>
             <ArrowLeft className="h-4 w-4" />
-            Back to Sales
+            {actor.role === 'sales' ? 'Back to My Sales' : 'Back to Sales'}
           </Link>
         </Button>
       </div>
@@ -195,7 +299,10 @@ export default function SaleDetailPage() {
             <StatusBadge status={sale.status} pulseOnce />
             {sale.has_overdue_installment && <StatusBadge status="Overdue" />}
             {sale.discount_approval_status === 'Pending' && (
-              <StatusBadge status="Pending" label="Discount Pending" />
+              <StatusBadge status="Pending" label="Awaiting discount approval" />
+            )}
+            {awaitingFirstPayment && (
+              <StatusBadge status="Due" label="Awaiting first payment" />
             )}
           </div>
         }
@@ -207,7 +314,10 @@ export default function SaleDetailPage() {
             </Button>
             {canApproveDisc && (
               <>
-                <Button onClick={() => approveDiscMut.mutate()} disabled={approveDiscMut.isPending}>
+                <Button
+                  onClick={() => approveDiscount.mutate({ targetSaleId: sale.id })}
+                  disabled={approveDiscount.isPending}
+                >
                   <Check className="h-4 w-4" />
                   Approve Discount
                 </Button>
@@ -215,6 +325,7 @@ export default function SaleDetailPage() {
                   variant="outline"
                   className="text-danger"
                   onClick={() => setRejectDiscountOpen(true)}
+                  disabled={rejectDiscount.isPending}
                 >
                   <X className="h-4 w-4" />
                   Reject Discount
@@ -222,25 +333,35 @@ export default function SaleDetailPage() {
               </>
             )}
             {canRecordPay && (
-              <Button
-                onClick={() => {
-                  setPayMajor(String(minorToMajor(sale.balance_due)));
-                  setPayOpen(true);
-                }}
-              >
+              <Button onClick={openRecordPaymentDialog}>
                 <CreditCard className="h-4 w-4" />
                 Record Payment
               </Button>
             )}
-            {canStartReturn && (
-              <Button
-                variant="secondary"
-                onClick={() => navigate(`/portal/returns/new?saleId=${sale.id}`)}
-              >
-                <RotateCcw className="h-4 w-4" />
-                Start Return
-              </Button>
-            )}
+            {canStartReturn &&
+              (!isReturnsReady ? (
+                <TooltipProvider>
+                  <Tooltip delayDuration={120}>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                        <Button variant="secondary" disabled>
+                          <RotateCcw className="h-4 w-4" />
+                          Start Return
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>Returns is not connected to the database yet</TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              ) : (
+                <Button
+                  variant="secondary"
+                  onClick={() => navigate(`/portal/returns/new?saleId=${sale.id}`)}
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Start Return
+                </Button>
+              ))}
             {canCancel && (
               <Button
                 variant="outline"
@@ -272,21 +393,92 @@ export default function SaleDetailPage() {
         </Card>
       )}
 
-      {sale.exchange_return_id && (
+      {sale.status === 'Cancelled' && (
+        <Card className="border-danger/30 bg-danger-tint/40 p-4 text-sm">
+          <p className="font-semibold text-danger">Sale Cancelled</p>
+          <p className="text-xs text-muted-foreground">
+            {sale.cancel_reason ? `Reason: ${sale.cancel_reason}` : 'Cancelled'}
+            {sale.cancelled_by_name ? ` · By ${sale.cancelled_by_name}` : ''}
+            {sale.cancelled_at ? ` · ${formatDateTime(sale.cancelled_at)}` : ''}
+          </p>
+        </Card>
+      )}
+
+      {latestSaleReturn && (
+        <Card className="border-border bg-slate-50 p-4 text-sm flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <RotateCcw className="h-4 w-4 text-muted-foreground" />
+            <span>
+              Return{' '}
+              <span className="font-mono font-semibold text-foreground">
+                {latestSaleReturn.return_no}
+              </span>
+            </span>
+            <StatusBadge
+              status={latestSaleReturn.status}
+              label={getReturnStatusDisplayLabel(latestSaleReturn.status)}
+            />
+            {latestSaleReturn.is_exchange && <Badge variant="ember">Exchange</Badge>}
+          </div>
+          {isReturnsReady && (actor.role === 'owner' || actor.role === 'manager') && (
+            <Button asChild size="sm" variant="outline">
+              <Link to={`/portal/returns/${latestSaleReturn.id}`}>View Return</Link>
+            </Button>
+          )}
+        </Card>
+      )}
+
+      {sale.exchange_return_id ? (
         <Card className="border-info/30 bg-info-tint/50 p-4 text-sm">
-          This sale is an <strong>Exchange Replacement</strong> linked to return{' '}
-          {actor.role !== 'sales' && actor.role !== 'cashier' ? (
-            <Link
-              to={`/portal/returns/${sale.exchange_return_id}`}
-              className="font-semibold text-info underline"
-            >
-              View Original Return
-            </Link>
+          This sale is an <strong>Exchange Replacement</strong>{' '}
+          {isReturnsReady && actor.role !== 'sales' && actor.role !== 'cashier' ? (
+            <>
+              —{' '}
+              <Link
+                to={`/portal/returns/${sale.exchange_return_id}`}
+                className="font-semibold text-info underline"
+              >
+                Exchange for return
+              </Link>
+            </>
           ) : (
-            <span className="font-mono font-semibold">{sale.exchange_return_id}</span>
+            <>
+              linked to return <span className="font-mono font-semibold">{sale.exchange_return_id}</span>
+            </>
           )}
           .
         </Card>
+      ) : (
+        locationState?.exchangeLinkReturnId &&
+        !exchangeRetryDismissed && (
+          <Card className="border-warning/40 bg-warning-tint p-4 text-sm space-y-2">
+            <p className="font-semibold text-warning">
+              Return link incomplete: {exchangeLinkRetryErr ?? 'This exchange sale is not linked yet.'}
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={linkExchangeSale.isPending}
+              onClick={async () => {
+                try {
+                  await linkExchangeSale.mutateAsync({
+                    returnId: locationState.exchangeLinkReturnId!,
+                    saleId: sale.id,
+                  });
+                  setExchangeRetryDismissed(true);
+                  setExchangeLinkRetryErr(null);
+                } catch (err) {
+                  setExchangeLinkRetryErr(
+                    err instanceof Error ? err.message : 'Unable to link exchange return.',
+                  );
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {linkExchangeSale.isPending ? 'Linking...' : 'Link to return'}
+            </Button>
+          </Card>
+        )
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -333,7 +525,19 @@ export default function SaleDetailPage() {
             <dl className="grid grid-cols-2 gap-3 text-xs">
               <div>
                 <dt className="font-semibold uppercase text-muted-foreground">Customer</dt>
-                <dd className="mt-0.5 text-sm font-medium">{sale.customer_name}</dd>
+                <dd className="mt-0.5 text-sm font-medium">
+                  {actor.role !== 'cashier' &&
+                  (!isSupabaseSales || appConfig.dataSources.customers === 'supabase') ? (
+                    <Link
+                      to={`/portal/customers/${sale.customer_id}`}
+                      className="text-foreground hover:text-ember hover:underline"
+                    >
+                      {sale.customer_name}
+                    </Link>
+                  ) : (
+                    sale.customer_name
+                  )}
+                </dd>
               </div>
               <div>
                 <dt className="font-semibold uppercase text-muted-foreground">Sales Rep</dt>
@@ -342,17 +546,23 @@ export default function SaleDetailPage() {
               <div>
                 <dt className="font-semibold uppercase text-muted-foreground">Motorcycle</dt>
                 <dd className="mt-0.5 text-sm font-medium">
-                  <Link
-                    to={`/portal/inventory/${sale.motorcycle_id}`}
-                    className="text-ember hover:underline"
-                  >
-                    {sale.bike_label}
-                  </Link>
+                  {!isSupabaseSales || appConfig.dataSources.inventory === 'supabase' ? (
+                    <Link
+                      to={`/portal/inventory/${sale.motorcycle_id}`}
+                      className="text-ember hover:underline"
+                    >
+                      {sale.bike_label}
+                    </Link>
+                  ) : (
+                    sale.bike_label
+                  )}
                 </dd>
               </div>
               <div>
                 <dt className="font-semibold uppercase text-muted-foreground">Plan Type</dt>
-                <dd className="mt-0.5 text-sm capitalize font-medium">{sale.plan_type}</dd>
+                <dd className="mt-0.5 text-sm capitalize font-medium">
+                  {sale.plan_type ? sale.plan_type : 'Not set (awaiting first payment)'}
+                </dd>
               </div>
             </dl>
 
@@ -373,17 +583,40 @@ export default function SaleDetailPage() {
               </div>
             )}
 
-            {sale.warranty_id && (
-              <div className="flex items-center justify-between rounded-input border border-success/30 bg-success-tint/50 p-3.5">
-                <div className="flex items-center gap-2 text-sm font-medium text-success">
-                  <ShieldCheck className="h-4 w-4" />
-                  Warranty Linked
+            {(sale.warranty_id || displayWarrantyStatus) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-success/30 bg-success-tint/50 p-3.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-sm font-medium text-success">
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>Warranty: {displayWarrantyStatus ?? 'Active'}</span>
+                  </div>
+                  {sale.warranty_end_date && (
+                    <p className="text-xs text-muted-foreground">
+                      Valid until {formatDate(sale.warranty_end_date)}
+                    </p>
+                  )}
                 </div>
-                {permissions.canManageWarranty(actor.role) && (
-                  <Button asChild size="sm" variant="outline">
-                    <Link to={`/portal/warranty/${sale.warranty_id}`}>Open Warranty</Link>
-                  </Button>
-                )}
+                {permissions.canManageWarranty(actor.role) &&
+                  (!isReturnsReady ? (
+                    <TooltipProvider>
+                      <Tooltip delayDuration={120}>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                            <Button size="sm" variant="outline" disabled>
+                              Open Warranty
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>Warranty is not connected to the database yet</TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  ) : (
+                    sale.warranty_id && (
+                      <Button asChild size="sm" variant="outline">
+                        <Link to={`/portal/warranty/${sale.warranty_id}`}>Open Warranty</Link>
+                      </Button>
+                    )
+                  ))}
               </div>
             )}
           </CardContent>
@@ -395,7 +628,24 @@ export default function SaleDetailPage() {
             <CardTitle>Payments & Receipts ({payments.length})</CardTitle>
           </CardHeader>
           <CardContent>
-            {payments.length === 0 ? (
+            {paymentsQuery.isError ? (
+              <div className="rounded-input border border-danger/30 bg-danger-tint p-4 text-sm text-danger space-y-2">
+                <p>
+                  {paymentsQuery.error instanceof Error
+                    ? paymentsQuery.error.message
+                    : 'Unable to load payment records.'}
+                </p>
+                <Button size="sm" variant="outline" onClick={() => paymentsQuery.refetch()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </Button>
+              </div>
+            ) : paymentsQuery.isLoading ? (
+              <div className="space-y-2">
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+              </div>
+            ) : payments.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 No payments recorded on this sale yet.
               </p>
@@ -486,20 +736,131 @@ export default function SaleDetailPage() {
 
       {/* Record Payment Dialog */}
       <Dialog open={payOpen} onOpenChange={setPayOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Record Payment</DialogTitle>
             <DialogDescription>
               Remaining balance: <Money amount={sale.balance_due} />
             </DialogDescription>
           </DialogHeader>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              recordPayMut.mutate();
-            }}
-            className="space-y-4"
-          >
+          <form onSubmit={handleSubmitPayment} className="space-y-4">
+            {payFormError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-input border border-danger/30 bg-danger-tint px-3 py-2 text-xs text-danger"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{payFormError}</span>
+              </div>
+            )}
+
+            {needsPlanSelection && (
+              <div className="space-y-3 rounded-input border border-border bg-slate-50 p-3.5">
+                <div className="space-y-1.5">
+                  <Label htmlFor="rec-plan">Payment Plan (First Payment) *</Label>
+                  <Select
+                    value={planType}
+                    onValueChange={(v) => {
+                      const nextPlan = v as SalePlanType;
+                      setPlanType(nextPlan);
+                      if (nextPlan === 'full') {
+                        setPayMajor(String(minorToMajor(sale.balance_due)));
+                      }
+                      setPayFieldErrors((prev) => ({ ...prev, payment_plan: '', amount: '' }));
+                    }}
+                  >
+                    <SelectTrigger id="rec-plan">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="full">Full Payment (100%)</SelectItem>
+                      <SelectItem value="deposit">Deposit + Balance</SelectItem>
+                      <SelectItem value="installments">Installments</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {payFieldErrors.payment_plan && (
+                    <p role="alert" className="text-xs text-danger">
+                      {payFieldErrors.payment_plan}
+                    </p>
+                  )}
+                </div>
+
+                {planType === 'installments' && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="rec-inst-count">Installments</Label>
+                        <Input
+                          id="rec-inst-count"
+                          type="number"
+                          min={2}
+                          max={24}
+                          value={instCount}
+                          aria-invalid={Boolean(payFieldErrors.installment_count)}
+                          onChange={(e) => {
+                            setInstCount(e.target.value);
+                            setPayFieldErrors((prev) => ({ ...prev, installment_count: '' }));
+                          }}
+                        />
+                        {payFieldErrors.installment_count && (
+                          <p role="alert" className="text-xs text-danger">
+                            {payFieldErrors.installment_count}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="rec-inst-interval">Interval</Label>
+                        <Select
+                          value={instInterval}
+                          onValueChange={(v) => {
+                            setInstInterval(v as InstallmentInterval);
+                            setPayFieldErrors((prev) => ({ ...prev, interval: '' }));
+                          }}
+                        >
+                          <SelectTrigger id="rec-inst-interval">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="weekly">Weekly</SelectItem>
+                            <SelectItem value="biweekly">Biweekly</SelectItem>
+                            <SelectItem value="monthly">Monthly</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="rec-inst-due">First Due Date</Label>
+                        <Input
+                          id="rec-inst-due"
+                          type="date"
+                          value={firstDueDate}
+                          aria-invalid={Boolean(payFieldErrors.first_due_date)}
+                          onChange={(e) => {
+                            setFirstDueDate(e.target.value);
+                            setPayFieldErrors((prev) => ({ ...prev, first_due_date: '' }));
+                          }}
+                        />
+                        {payFieldErrors.first_due_date && (
+                          <p role="alert" className="text-xs text-danger">
+                            {payFieldErrors.first_due_date}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {installmentPreview.length > 0 && (
+                      <div className="rounded border border-border bg-background divide-y divide-border text-xs max-h-28 overflow-y-auto">
+                        {installmentPreview.map((row) => (
+                          <div key={row.number} className="flex items-center justify-between px-2.5 py-1.5">
+                            <span>#{row.number} · {formatDate(row.due_date)}</span>
+                            <Money amount={row.amount} className="font-semibold" />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <Label htmlFor="rec-amt">Amount (ETB) *</Label>
               <Input
@@ -509,22 +870,60 @@ export default function SaleDetailPage() {
                 max={minorToMajor(sale.balance_due)}
                 step="0.01"
                 value={payMajor}
-                onChange={(e) => setPayMajor(e.target.value)}
+                aria-invalid={Boolean(payFieldErrors.amount)}
+                onChange={(e) => {
+                  setPayMajor(e.target.value);
+                  setPayFieldErrors((prev) => ({ ...prev, amount: '' }));
+                  setPayFormError(null);
+                }}
                 required
               />
+              {payFieldErrors.amount && (
+                <p role="alert" className="text-xs text-danger">
+                  {payFieldErrors.amount}
+                </p>
+              )}
             </div>
-            <div className="space-y-1.5">
-              <Label>Method *</Label>
-              <Select value={payMethod} onValueChange={(v) => setPayMethod(v as PaymentMethod)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="cash">Cash</SelectItem>
-                  <SelectItem value="bank">Bank Transfer</SelectItem>
-                  <SelectItem value="mobile">Mobile Money</SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="rec-method">Method *</Label>
+                <Select
+                  value={payMethod}
+                  onValueChange={(v) => {
+                    setPayMethod(v as PaymentMethod);
+                    setPayFieldErrors((prev) => ({ ...prev, method: '', reference_no: '' }));
+                  }}
+                >
+                  <SelectTrigger id="rec-method">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="bank">Bank Transfer</SelectItem>
+                    <SelectItem value="mobile">Mobile Money</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="rec-date">Payment Date *</Label>
+                <Input
+                  id="rec-date"
+                  type="date"
+                  max={formatAddisAbabaDateISO()}
+                  value={payDate}
+                  aria-invalid={Boolean(payFieldErrors.paid_at)}
+                  onChange={(e) => {
+                    setPayDate(e.target.value);
+                    setPayFieldErrors((prev) => ({ ...prev, paid_at: '' }));
+                  }}
+                  required
+                />
+                {payFieldErrors.paid_at && (
+                  <p role="alert" className="text-xs text-danger">
+                    {payFieldErrors.paid_at}
+                  </p>
+                )}
+              </div>
             </div>
             {(payMethod === 'bank' || payMethod === 'mobile') && (
               <div className="space-y-1.5">
@@ -532,9 +931,18 @@ export default function SaleDetailPage() {
                 <Input
                   id="rec-ref"
                   value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
+                  aria-invalid={Boolean(payFieldErrors.reference_no)}
+                  onChange={(e) => {
+                    setPayRef(e.target.value);
+                    setPayFieldErrors((prev) => ({ ...prev, reference_no: '' }));
+                  }}
                   required
                 />
+                {payFieldErrors.reference_no && (
+                  <p role="alert" className="text-xs text-danger">
+                    {payFieldErrors.reference_no}
+                  </p>
+                )}
               </div>
             )}
             <div className="space-y-1.5">
@@ -542,15 +950,24 @@ export default function SaleDetailPage() {
               <Input
                 id="rec-note"
                 value={payNote}
-                onChange={(e) => setPayNote(e.target.value)}
+                aria-invalid={Boolean(payFieldErrors.note)}
+                onChange={(e) => {
+                  setPayNote(e.target.value);
+                  setPayFieldErrors((prev) => ({ ...prev, note: '' }));
+                }}
               />
+              {payFieldErrors.note && (
+                <p role="alert" className="text-xs text-danger">
+                  {payFieldErrors.note}
+                </p>
+              )}
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setPayOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={recordPayMut.isPending}>
-                {recordPayMut.isPending ? 'Recording...' : 'Record Payment'}
+              <Button type="submit" disabled={recordPayment.isPending}>
+                {recordPayment.isPending ? 'Recording...' : 'Record Payment'}
               </Button>
             </DialogFooter>
           </form>
@@ -564,7 +981,10 @@ export default function SaleDetailPage() {
             <DialogTitle>Payment Receipt</DialogTitle>
           </DialogHeader>
           {receiptModal && (
-            <ReceiptView payment={receiptModal} remainingBalance={sale.balance_due} />
+            <ReceiptView
+              payment={receiptModal}
+              remainingBalance={receiptModal.remaining_balance_after ?? sale.balance_due}
+            />
           )}
         </DialogContent>
       </Dialog>
@@ -576,9 +996,10 @@ export default function SaleDetailPage() {
         title="Reject Requested Discount"
         description="Rejecting restores the final sale price to full list price and unlocks payments."
         confirmLabel="Reject Discount"
-        isLoading={rejectDiscMut.isPending}
+        isLoading={rejectDiscount.isPending}
         onConfirm={async (reason) => {
-          await rejectDiscMut.mutateAsync(reason);
+          await rejectDiscount.mutateAsync({ targetSaleId: sale.id, reason });
+          setRejectDiscountOpen(false);
         }}
       />
 
@@ -587,11 +1008,17 @@ export default function SaleDetailPage() {
         open={cancelSaleOpen}
         onOpenChange={setCancelSaleOpen}
         title={`Cancel Sale ${sale.sale_no}`}
-        description="Cancelling returns the motorcycle to In Stock. Any payments collected will be refunded as a negative entry."
+        description={
+          isSupabaseSales
+            ? sale.paid_amount > 0
+              ? 'This sale already has recorded payments and cannot be cancelled. Use Start Return to refund payments first.'
+              : 'Cancelling returns the motorcycle to In Stock. Sales with recorded payments cannot be cancelled.'
+            : 'Cancelling returns the motorcycle to In Stock. Any payments collected will be refunded as a negative entry.'
+        }
         confirmLabel="Confirm Cancellation"
-        isLoading={cancelMut.isPending}
+        isLoading={cancelSale.isPending}
         extraContent={
-          sale.paid_amount > 0 ? (
+          !isSupabaseSales && sale.paid_amount > 0 ? (
             <div className="space-y-2 rounded-input border border-warning/40 bg-warning-tint p-3 text-xs">
               <p className="font-semibold text-warning">
                 Refund <Money amount={sale.paid_amount} /> automatically on cancel
@@ -616,7 +1043,12 @@ export default function SaleDetailPage() {
           ) : undefined
         }
         onConfirm={async (reason) => {
-          await cancelMut.mutateAsync(reason);
+          await cancelSale.mutateAsync({
+            targetSaleId: sale.id,
+            reason,
+            refundMethod: cancelRefundMethod,
+          });
+          setCancelSaleOpen(false);
         }}
       />
     </div>

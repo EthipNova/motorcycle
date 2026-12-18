@@ -1,16 +1,26 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, RotateCcw, Tag, X } from 'lucide-react';
-import { toast } from 'sonner';
+import { Check, CheckCircle2, Info, RotateCcw, Tag, X } from 'lucide-react';
+import { appConfig, isReturnsSupabaseEnabled } from '@/config/app';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate } from '@/lib/format';
-import { services } from '@/services';
+import {
+  usePendingReturnApprovals,
+  useReturnMutations,
+} from '@/features/returns/hooks';
+import {
+  ApproveReturnDialog,
+  RejectReturnDialog,
+} from '@/features/returns/ReturnDecisionDialogs';
+import {
+  usePendingDiscountApprovals,
+  useSaleMutations,
+} from '@/features/sales/hooks';
 import type { ReturnApprovalEffects, ReturnFullDTO, SaleDTO } from '@/types';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ReasonDialog } from '@/components/common/ReasonDialog';
-import { EmptyState, PageSkeleton } from '@/components/common/StateViews';
+import { EmptyState, ErrorState, PageSkeleton } from '@/components/common/StateViews';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,81 +34,36 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 
 export default function ApprovalsPage() {
-  const actor = usePortalUser();
+  usePortalUser();
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const isSupabaseSales = appConfig.dataSources.sales === 'supabase';
+  const returnsConnected = !isSupabaseSales || isReturnsSupabaseEnabled();
 
   const [rejectDiscTarget, setRejectDiscTarget] = useState<SaleDTO | null>(null);
+  const [approveReturnTarget, setApproveReturnTarget] = useState<ReturnFullDTO | null>(null);
   const [rejectReturnTarget, setRejectReturnTarget] = useState<ReturnFullDTO | null>(null);
   const [approvalEffects, setApprovalEffects] = useState<ReturnApprovalEffects | null>(null);
 
-  const { data: sales = [], isLoading: loadingSales } = useQuery({
-    queryKey: ['sales', actor.id, 'approvals'],
-    queryFn: () => services.sales.list(actor),
-  });
+  const discountsQuery = usePendingDiscountApprovals(true);
+  const pendingDiscounts = discountsQuery.data ?? [];
 
-  const { data: returns = [], isLoading: loadingReturns } = useQuery({
-    queryKey: ['returns', actor.id, 'approvals'],
-    queryFn: () => services.returns.list(actor),
-  });
+  const returnsQuery = usePendingReturnApprovals(returnsConnected);
+  const pendingReturns = returnsConnected ? returnsQuery.data ?? [] : [];
 
-  const pendingDiscounts = sales.filter((s) => s.discount_approval_status === 'Pending');
-  const pendingReturns = (returns as ReturnFullDTO[]).filter((r) => r.status === 'Pending');
+  const { approveDiscount, rejectDiscount } = useSaleMutations();
+  const { approveReturn, rejectReturn } = useReturnMutations();
 
-  const invalidateAll = () => {
-    qc.invalidateQueries({ queryKey: ['sales'] });
-    qc.invalidateQueries({ queryKey: ['sale'] });
-    qc.invalidateQueries({ queryKey: ['returns'] });
-    qc.invalidateQueries({ queryKey: ['payments'] });
-    qc.invalidateQueries({ queryKey: ['motorcycles'] });
-    qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
-    qc.invalidateQueries({ queryKey: ['warranties'] });
-    qc.invalidateQueries({ queryKey: ['dashboard'] });
-    qc.invalidateQueries({ queryKey: ['audit-logs'] });
-  };
-
-  const approveDiscMut = useMutation({
-    mutationFn: (saleId: string) => services.sales.approveDiscount(actor, saleId),
-    onSuccess: (s) => {
-      invalidateAll();
-      toast.success(`Discount approved for ${s.sale_no}.`);
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approval failed.'),
-  });
-
-  const rejectDiscMut = useMutation({
-    mutationFn: ({ saleId, reason }: { saleId: string; reason: string }) =>
-      services.sales.rejectDiscount(actor, saleId, reason),
-    onSuccess: () => {
-      invalidateAll();
-      setRejectDiscTarget(null);
-      toast.success('Discount rejected.');
-    },
-  });
-
-  const approveReturnMut = useMutation({
-    mutationFn: (returnId: string) => services.returns.approveReturn(actor, returnId),
-    onSuccess: (effects) => {
-      invalidateAll();
-      setApprovalEffects(effects);
-      toast.success(`Return ${effects.return_record.return_no} approved.`);
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approval failed.'),
-  });
-
-  const rejectReturnMut = useMutation({
-    mutationFn: ({ returnId, reason }: { returnId: string; reason: string }) =>
-      services.returns.rejectReturn(actor, returnId, reason),
-    onSuccess: () => {
-      invalidateAll();
-      setRejectReturnTarget(null);
-      toast.success('Return request rejected.');
-    },
-  });
-
-  if (loadingSales || loadingReturns) return <PageSkeleton rows={4} />;
+  if (discountsQuery.isLoading || (returnsConnected && returnsQuery.isLoading)) {
+    return <PageSkeleton rows={4} />;
+  }
 
   return (
     <div className="space-y-6">
@@ -108,19 +73,54 @@ export default function ApprovalsPage() {
       />
 
       <Tabs defaultValue="discounts">
-        <TabsList>
-          <TabsTrigger value="discounts">
-            <Tag className="h-4 w-4" />
-            Discounts ({pendingDiscounts.length})
-          </TabsTrigger>
-          <TabsTrigger value="returns">
-            <RotateCcw className="h-4 w-4" />
-            Returns ({pendingReturns.length})
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="discounts">
+              <Tag className="h-4 w-4" />
+              Discounts ({pendingDiscounts.length})
+            </TabsTrigger>
+            {!returnsConnected ? (
+              <TooltipProvider>
+                <Tooltip delayDuration={120}>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                      <TabsTrigger value="returns" disabled>
+                        <RotateCcw className="h-4 w-4" />
+                        Returns
+                      </TabsTrigger>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>Returns is not connected to the database yet</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <TabsTrigger value="returns">
+                <RotateCcw className="h-4 w-4" />
+                Returns ({pendingReturns.length})
+              </TabsTrigger>
+            )}
+          </TabsList>
+
+          {!returnsConnected && (
+            <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Info className="h-3.5 w-3.5 shrink-0" />
+              Returns is not connected to the database yet
+            </p>
+          )}
+        </div>
 
         <TabsContent value="discounts" className="space-y-4">
-          {pendingDiscounts.length === 0 ? (
+          {discountsQuery.isError ? (
+            <ErrorState
+              title="Unable to load discount approvals"
+              message={
+                discountsQuery.error instanceof Error
+                  ? discountsQuery.error.message
+                  : 'Failed to load pending discount approvals.'
+              }
+              onRetry={() => discountsQuery.refetch()}
+            />
+          ) : pendingDiscounts.length === 0 ? (
             <EmptyState
               title="No pending discount approvals"
               description="All staff discount requests have been processed."
@@ -137,7 +137,7 @@ export default function ApprovalsPage() {
                       >
                         {s.sale_no}
                       </Link>
-                      <StatusBadge status="Pending" label="Discount Pending" />
+                      <StatusBadge status="Pending" label="Awaiting discount approval" />
                       <span className="text-xs text-muted-foreground">
                         Requested by <strong>{s.sold_by_name}</strong> · {formatDate(s.created_at)}
                       </span>
@@ -163,8 +163,8 @@ export default function ApprovalsPage() {
 
                   <div className="flex shrink-0 gap-2">
                     <Button
-                      onClick={() => approveDiscMut.mutate(s.id)}
-                      disabled={approveDiscMut.isPending}
+                      onClick={() => approveDiscount.mutate({ targetSaleId: s.id })}
+                      disabled={approveDiscount.isPending}
                     >
                       <Check className="h-4 w-4" />
                       Approve
@@ -173,6 +173,7 @@ export default function ApprovalsPage() {
                       variant="outline"
                       className="text-danger hover:text-danger"
                       onClick={() => setRejectDiscTarget(s)}
+                      disabled={rejectDiscount.isPending}
                     >
                       <X className="h-4 w-4" />
                       Reject
@@ -184,65 +185,85 @@ export default function ApprovalsPage() {
           )}
         </TabsContent>
 
-        <TabsContent value="returns" className="space-y-4">
-          {pendingReturns.length === 0 ? (
-            <EmptyState
-              title="No pending return approvals"
-              description="All return and exchange requests have been reviewed."
-            />
-          ) : (
-            pendingReturns.map((r) => (
-              <Card key={r.id}>
-                <CardContent className="flex flex-col gap-4 pt-6 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        to={`/portal/returns/${r.id}`}
-                        className="font-mono font-bold text-ember hover:underline"
-                      >
-                        {r.return_no}
-                      </Link>
-                      <StatusBadge status="Pending" />
-                      {r.is_exchange && <Badge variant="ember">Exchange Requested</Badge>}
-                      <span className="text-xs text-muted-foreground">
-                        Requested by <strong>{r.requested_by_name}</strong> · {formatDate(r.created_at)}
-                      </span>
+        {returnsConnected && (
+          <TabsContent value="returns" className="space-y-4">
+            {returnsQuery.isError ? (
+              <ErrorState
+                title="Unable to load return approvals"
+                message={
+                  returnsQuery.error instanceof Error
+                    ? returnsQuery.error.message
+                    : 'Failed to load pending returns.'
+                }
+                onRetry={() => returnsQuery.refetch()}
+              />
+            ) : pendingReturns.length === 0 ? (
+              <EmptyState
+                title="No pending return approvals"
+                description="All return and exchange requests have been reviewed."
+              />
+            ) : (
+              pendingReturns.map((r) => (
+                <Card key={r.id}>
+                  <CardContent className="flex flex-col gap-4 pt-6 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to={`/portal/returns/${r.id}`}
+                          className="font-mono font-bold text-ember hover:underline"
+                        >
+                          {r.return_no}
+                        </Link>
+                        <StatusBadge status="Pending" label="Pending approval" />
+                        {r.is_exchange && <Badge variant="ember">Exchange Requested</Badge>}
+                        <span className="text-xs text-muted-foreground">
+                          Requested by <strong>{r.requested_by_name}</strong> ·{' '}
+                          {formatDate(r.created_at)}
+                        </span>
+                      </div>
+                      <p className="text-sm font-medium">
+                        {r.customer_name} — {r.bike_label} ({r.bike_vin})
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        <strong>Reason:</strong> {r.reason} · <strong>Condition:</strong>{' '}
+                        {r.condition}
+                      </p>
+                      <p className="text-sm">
+                        Refund Amount:{' '}
+                        <Money amount={-r.refund_amount} highlightRefund className="font-bold" />
+                        {r.refund_method && (
+                          <>
+                            {' '}
+                            via <span className="capitalize">{r.refund_method}</span>
+                          </>
+                        )}
+                      </p>
                     </div>
-                    <p className="text-sm font-medium">
-                      {r.customer_name} — {r.bike_label} ({r.bike_vin})
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      <strong>Reason:</strong> {r.reason} · <strong>Condition:</strong> {r.condition}
-                    </p>
-                    <p className="text-sm">
-                      Refund Amount:{' '}
-                      <Money amount={r.refund_amount} className="font-bold text-danger" /> via{' '}
-                      <span className="capitalize">{r.refund_method}</span>
-                    </p>
-                  </div>
 
-                  <div className="flex shrink-0 gap-2">
-                    <Button
-                      onClick={() => approveReturnMut.mutate(r.id)}
-                      disabled={approveReturnMut.isPending}
-                    >
-                      <Check className="h-4 w-4" />
-                      Approve Return
-                    </Button>
-                    <Button
-                      variant="outline"
-                      className="text-danger hover:text-danger"
-                      onClick={() => setRejectReturnTarget(r)}
-                    >
-                      <X className="h-4 w-4" />
-                      Reject
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
-          )}
-        </TabsContent>
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        onClick={() => setApproveReturnTarget(r)}
+                        disabled={approveReturn.isPending}
+                      >
+                        <Check className="h-4 w-4" />
+                        Approve Return
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="text-danger hover:text-danger"
+                        onClick={() => setRejectReturnTarget(r)}
+                        disabled={rejectReturn.isPending}
+                      >
+                        <X className="h-4 w-4" />
+                        Reject
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))
+            )}
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Automatic Effects Summary Dialog after Return Approval */}
@@ -267,26 +288,52 @@ export default function ApprovalsPage() {
                 <span>Motorcycle Status</span>
                 <StatusBadge status={approvalEffects.bike_new_status} />
               </li>
-              <li className="flex items-center justify-between">
-                <span>Negative Refund Payment</span>
-                <Money
-                  amount={approvalEffects.refund_payment.amount}
-                  highlightRefund
-                  className="font-bold"
-                />
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Receipt Ref</span>
-                <span className="font-mono text-xs">{approvalEffects.refund_payment.receipt_no}</span>
-              </li>
-              {approvalEffects.voided_warranty && (
+              {approvalEffects.refund_payment ? (
+                <>
+                  <li className="flex items-center justify-between">
+                    <span>Negative Refund Payment</span>
+                    <Money
+                      amount={approvalEffects.refund_payment.amount}
+                      highlightRefund
+                      className="font-bold"
+                    />
+                  </li>
+                  <li className="flex items-center justify-between">
+                    <span>Receipt Ref</span>
+                    <Link
+                      to="/portal/payments"
+                      className="font-mono text-xs text-ember hover:underline"
+                    >
+                      {approvalEffects.refund_payment.receipt_no}
+                    </Link>
+                  </li>
+                </>
+              ) : approvalEffects.refund_receipt_no ? (
+                <li className="flex items-center justify-between">
+                  <span>Receipt Ref</span>
+                  <span className="font-mono text-xs">{approvalEffects.refund_receipt_no}</span>
+                </li>
+              ) : null}
+              {(approvalEffects.voided_warranty || approvalEffects.warranty_voided) && (
                 <li className="flex items-center justify-between">
                   <span>Warranty Status</span>
-                  <StatusBadge status="Voided" />
+                  {approvalEffects.voided_warranty ? (
+                    <Link
+                      to={`/portal/warranty/${approvalEffects.voided_warranty.id}`}
+                      className="hover:opacity-80"
+                    >
+                      <StatusBadge status="Voided" />
+                    </Link>
+                  ) : (
+                    <StatusBadge status="Voided" />
+                  )}
                 </li>
               )}
               <li className="text-xs text-muted-foreground pt-1">
-                Storekeeper can now inspect the motorcycle in Returns to move it to In Stock or Workshop.
+                {approvalEffects.awaiting_inspection === false ||
+                approvalEffects.return_record.status === 'Completed'
+                  ? 'Reservation return completed immediately — motorcycle returned directly to In Stock.'
+                  : 'Storekeeper can now inspect the motorcycle in Returns to move it to In Stock or Workshop.'}
               </li>
             </ul>
           )}
@@ -294,6 +341,18 @@ export default function ApprovalsPage() {
             <Button variant="outline" onClick={() => setApprovalEffects(null)}>
               Close
             </Button>
+            {approvalEffects && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const id = approvalEffects.return_record.id;
+                  setApprovalEffects(null);
+                  navigate(`/portal/returns/${id}`);
+                }}
+              >
+                View Return Detail
+              </Button>
+            )}
             {approvalEffects?.return_record.is_exchange && (
               <Button
                 onClick={() => {
@@ -301,6 +360,12 @@ export default function ApprovalsPage() {
                   setApprovalEffects(null);
                   navigate(
                     `/portal/sales/new?customerId=${rec.customer_id}&exchangeForReturnId=${rec.id}`,
+                    {
+                      state: {
+                        exchangeForReturnId: rec.id,
+                        customerId: rec.customer_id,
+                      },
+                    },
                   );
                 }}
               >
@@ -317,23 +382,38 @@ export default function ApprovalsPage() {
         title={`Reject Discount on ${rejectDiscTarget?.sale_no ?? ''}`}
         description="Rejecting restores the sale price to list price and allows normal payment."
         confirmLabel="Reject Discount"
-        isLoading={rejectDiscMut.isPending}
+        isLoading={rejectDiscount.isPending}
         onConfirm={async (reason) => {
           if (!rejectDiscTarget) return;
-          await rejectDiscMut.mutateAsync({ saleId: rejectDiscTarget.id, reason });
+          await rejectDiscount.mutateAsync({ targetSaleId: rejectDiscTarget.id, reason });
+          setRejectDiscTarget(null);
         }}
       />
 
-      <ReasonDialog
-        open={Boolean(rejectReturnTarget)}
+      <ApproveReturnDialog
+        target={approveReturnTarget}
+        onOpenChange={(o) => !o && setApproveReturnTarget(null)}
+        isLoading={approveReturn.isPending}
+        onConfirm={async (options) => {
+          if (!approveReturnTarget) return;
+          const res = await approveReturn.mutateAsync({
+            returnId: approveReturnTarget.id,
+            note: options.note,
+            refund_reference_no: options.refund_reference_no,
+          });
+          setApproveReturnTarget(null);
+          setApprovalEffects(res);
+        }}
+      />
+
+      <RejectReturnDialog
+        target={rejectReturnTarget}
         onOpenChange={(o) => !o && setRejectReturnTarget(null)}
-        title={`Reject Return ${rejectReturnTarget?.return_no ?? ''}`}
-        description="Provide a reason for rejecting this return request."
-        confirmLabel="Reject Return"
-        isLoading={rejectReturnMut.isPending}
+        isLoading={rejectReturn.isPending}
         onConfirm={async (reason) => {
           if (!rejectReturnTarget) return;
-          await rejectReturnMut.mutateAsync({ returnId: rejectReturnTarget.id, reason });
+          await rejectReturn.mutateAsync({ returnId: rejectReturnTarget.id, reason });
+          setRejectReturnTarget(null);
         }}
       />
     </div>

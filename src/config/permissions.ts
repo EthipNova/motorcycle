@@ -154,6 +154,9 @@ export const permissions = {
   canManageSuppliers(role: UserRole): boolean {
     return role === 'owner' || role === 'manager';
   },
+  canViewPurchaseOrders(role: UserRole): boolean {
+    return canAccessRoute(role, 'purchaseOrders');
+  },
   canEditPurchaseOrders(role: UserRole): boolean {
     return role === 'owner' || role === 'manager';
   },

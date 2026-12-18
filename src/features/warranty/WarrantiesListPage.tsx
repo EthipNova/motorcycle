@@ -1,12 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import type { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { Search, ShieldCheck } from 'lucide-react';
-import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate } from '@/lib/format';
-import { services } from '@/services';
-import type { WarrantyEnrichedDTO, WarrantyStatus } from '@/types';
+import type { WarrantyEnrichedDTO, WarrantySortField, WarrantyStatus } from '@/types';
+import { useWarrantiesList } from './hooks';
 import { PageHeader } from '@/components/common/PageHeader';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
@@ -20,30 +18,51 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
+const PAGE_SIZE = 15;
+
+const SORT_COLUMN_MAP: Record<string, WarrantySortField> = {
+  customer: 'customer_name',
+  period: 'end_date',
+  status: 'effective_status',
+};
+
 export default function WarrantiesListPage() {
-  const actor = usePortalUser();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | WarrantyStatus>('all');
+  const [pageIndex, setPageIndex] = useState(0);
+  const [sorting, setSorting] = useState<SortingState>([]);
 
-  const { data: warranties = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ['warranties', actor.id, search],
-    queryFn: () => services.warranties.list(actor, search),
+  const activeSort = sorting[0];
+  const sortBy: WarrantySortField = activeSort
+    ? SORT_COLUMN_MAP[activeSort.id] ?? 'created_at'
+    : 'created_at';
+  const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
+
+  const {
+    data: pagedResult,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useWarrantiesList({
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    search: search.trim() || undefined,
+    sortBy,
+    sortDir,
+    page: pageIndex,
+    pageSize: PAGE_SIZE,
   });
 
-  const filtered = useMemo(
-    () =>
-      warranties.filter((w) =>
-        statusFilter === 'all' ? true : w.status === statusFilter,
-      ),
-    [warranties, statusFilter],
-  );
+  const warranties = pagedResult?.items ?? [];
+  const totalCount = pagedResult?.totalCount ?? 0;
 
   const columns: ColumnDef<WarrantyEnrichedDTO, unknown>[] = [
     {
       id: 'bike',
       header: 'Motorcycle',
+      enableSorting: false,
       cell: ({ row }) => (
         <div>
           <p className="font-semibold">{row.original.bike_label}</p>
@@ -53,7 +72,9 @@ export default function WarrantiesListPage() {
     },
     {
       id: 'customer',
+      accessorKey: 'customer_name',
       header: 'Customer',
+      enableSorting: true,
       cell: ({ row }) => (
         <div>
           <p className="font-medium">{row.original.customer_name}</p>
@@ -64,11 +85,14 @@ export default function WarrantiesListPage() {
     {
       accessorKey: 'sale_no',
       header: 'Sale',
+      enableSorting: false,
       cell: ({ row }) => <span className="font-mono text-xs">{row.original.sale_no}</span>,
     },
     {
       id: 'period',
+      accessorKey: 'end_date',
       header: 'Coverage Period',
+      enableSorting: true,
       cell: ({ row }) => (
         <div className="text-xs">
           <p>
@@ -85,11 +109,18 @@ export default function WarrantiesListPage() {
     {
       id: 'claims',
       header: 'Claims',
-      cell: ({ row }) => <span className="font-medium">{row.original.claims.length}</span>,
+      enableSorting: false,
+      cell: ({ row }) => (
+        <span className="font-medium">
+          {row.original.claims_count ?? row.original.claims.length}
+        </span>
+      ),
     },
     {
+      id: 'status',
       accessorKey: 'status',
       header: 'Status',
+      enableSorting: true,
       cell: ({ row }) => <StatusBadge status={row.original.status} />,
     },
   ];
@@ -112,15 +143,21 @@ export default function WarrantiesListPage() {
           <div className="relative">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search by VIN, customer name, phone, or sale no..."
+              placeholder="Search by VIN, customer name, or phone..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPageIndex(0);
+              }}
               className="pl-9"
             />
           </div>
           <Select
             value={statusFilter}
-            onValueChange={(v) => setStatusFilter(v as 'all' | WarrantyStatus)}
+            onValueChange={(v) => {
+              setStatusFilter(v as 'all' | WarrantyStatus);
+              setPageIndex(0);
+            }}
           >
             <SelectTrigger className="w-full sm:w-[220px]">
               <SelectValue />
@@ -137,12 +174,46 @@ export default function WarrantiesListPage() {
 
       <DataTable
         columns={columns}
-        data={filtered}
+        data={warranties}
+        pageSize={PAGE_SIZE}
         isLoading={isLoading}
         isError={isError}
+        errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
+        serverPagination={{
+          pageIndex,
+          totalCount,
+          onPageChange: setPageIndex,
+        }}
+        serverSorting={{
+          sorting,
+          onSortingChange: (next) => {
+            setSorting(next);
+            setPageIndex(0);
+          },
+        }}
         onRowClick={(w) => navigate(`/portal/warranty/${w.id}`)}
         emptyTitle="No warranties match your filters"
+        renderMobileCard={(w) => (
+          <Card className="p-4 space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold text-sm">{w.bike_label}</p>
+                <p className="font-mono text-xs text-muted-foreground">{w.bike_vin}</p>
+                <p className="text-xs text-muted-foreground">
+                  {w.customer_name} · {w.sale_no}
+                </p>
+              </div>
+              <StatusBadge status={w.status} />
+            </div>
+            <div className="flex items-center justify-between border-t border-border pt-2 text-xs text-muted-foreground">
+              <span>
+                {formatDate(w.start_date)} → {formatDate(w.end_date)}
+              </span>
+              <span>Claims: {w.claims_count ?? w.claims.length}</span>
+            </div>
+          </Card>
+        )}
       />
     </div>
   );

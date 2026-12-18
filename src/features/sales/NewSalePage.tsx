@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Info,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { appConfig, isReturnsSupabaseEnabled } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { usePortalNavigationGuard } from '@/hooks/usePortalNavigationGuard';
@@ -22,15 +25,19 @@ import {
   listMockMotorcyclesForSales,
   services,
 } from '@/services';
+import { ServiceError } from '@/services/mock/store';
 import type {
+  BikeBodyType,
   InstallmentInterval,
-  MotorcycleDTO,
+  MotorcycleStatus,
   PaymentEnrichedDTO,
   PaymentMethod,
   SaleDTO,
   SalePlanType,
   WarrantyEnrichedDTO,
 } from '@/types';
+import { invalidateReturnsAndWarrantyQueries } from '@/features/returns/hooks';
+import { invalidateSalesAndRelatedQueries, useEligibleSalesBikes } from './hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
 import { LeaveConfirmDialog } from '@/components/common/LeaveConfirmDialog';
 import { Money } from '@/components/common/Money';
@@ -51,7 +58,38 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+
+interface WizardCustomerOption {
+  id: string;
+  full_name: string;
+  phone: string;
+  national_id_number: string;
+  balance_owed: number;
+}
+
+interface WizardBikeOption {
+  id: string;
+  vin: string;
+  brand: string;
+  model_name: string;
+  color: string;
+  year: number;
+  list_price: number;
+  status: MotorcycleStatus;
+  is_available: boolean;
+  open_sale_id?: string;
+  reserved_for_customer_id?: string;
+  photo?: string;
+  body_type?: BikeBodyType;
+}
 
 const WIZARD_STEPS = [
   { id: 'customer', label: 'Customer' },
@@ -65,17 +103,22 @@ const WIZARD_STEPS = [
 export default function NewSalePage() {
   const actor = usePortalUser();
   const qc = useQueryClient();
+  const location = useLocation();
   const navigate = useNavigate();
   const navGuard = usePortalNavigationGuard();
   const [searchParams] = useSearchParams();
+  const isSupabaseSales = appConfig.dataSources.sales === 'supabase';
 
   const backTarget = actor.role === 'sales' ? '/portal/my-sales' : '/portal/sales';
   const backLabel = actor.role === 'sales' ? 'Back to My Sales' : 'Back to Sales';
   const [localConfirmLeaveOpen, setLocalConfirmLeaveOpen] = useState(false);
 
-  const initialCustomerId = searchParams.get('customerId') ?? '';
+  const locationState =
+    (location.state as { exchangeForReturnId?: string; customerId?: string } | null) ?? null;
+  const initialCustomerId = searchParams.get('customerId') || locationState?.customerId || '';
   const initialBikeId = searchParams.get('bikeId') ?? '';
-  const exchangeReturnId = searchParams.get('exchangeForReturnId') ?? '';
+  const exchangeReturnId =
+    searchParams.get('exchangeForReturnId') || locationState?.exchangeForReturnId || '';
 
   const [step, setStep] = useState(0);
   const [customerSearch, setCustomerSearch] = useState('');
@@ -88,6 +131,8 @@ export default function NewSalePage() {
     address: 'Addis Ababa',
     national_id_number: '',
   });
+  const [quickCustFieldErrors, setQuickCustFieldErrors] = useState<Record<string, string>>({});
+  const [quickCustFormError, setQuickCustFormError] = useState<string | null>(null);
 
   const [bikeSearch, setBikeSearch] = useState('');
   const [selectedBikeId, setSelectedBikeId] = useState(initialBikeId);
@@ -109,33 +154,152 @@ export default function NewSalePage() {
   const [payRef, setPayRef] = useState('');
   const [payNote, setPayNote] = useState('');
 
+  const [submitFieldErrors, setSubmitFieldErrors] = useState<Record<string, string>>({});
+  const [submitFormError, setSubmitFormError] = useState<string | null>(null);
+
   const [completedResult, setCompletedResult] = useState<{
     sale: SaleDTO;
     initial_receipt?: PaymentEnrichedDTO;
     warranty?: WarrantyEnrichedDTO;
+    exchangeLinked?: boolean;
+    exchangeLinkError?: string;
   } | null>(null);
 
-  const { data: customers = [] } = useQuery({
+  const mockCustomersQuery = useQuery({
     queryKey: ['mock-customers', actor.id, ''],
     queryFn: () => listMockCustomersForSales(actor),
+    enabled: !isSupabaseSales,
   });
 
-  const { data: bikes = [] } = useQuery({
+  const supabaseCustomersQuery = useQuery({
+    queryKey: ['sales-wizard-customers', actor.id, actor.role, customerSearch],
+    queryFn: () =>
+      services.customers.listPaged(actor, {
+        search: customerSearch.trim() || undefined,
+        sortBy: 'full_name',
+        sortDir: 'asc',
+        page: 0,
+        pageSize: 50,
+      }),
+    enabled: isSupabaseSales,
+  });
+
+  const prefilledSupabaseCustomerQuery = useQuery({
+    queryKey: ['customer', initialCustomerId, actor.id, actor.role, 'wizard-prefill'],
+    queryFn: () => services.customers.getById(actor, initialCustomerId),
+    enabled: isSupabaseSales && Boolean(initialCustomerId),
+  });
+
+  const customers: WizardCustomerOption[] = useMemo(() => {
+    if (!isSupabaseSales) {
+      return (mockCustomersQuery.data ?? []).map((c) => ({
+        id: c.id,
+        full_name: c.full_name,
+        phone: c.phone,
+        national_id_number: c.national_id_number,
+        balance_owed: c.balance_owed,
+      }));
+    }
+    const items = supabaseCustomersQuery.data?.items ?? [];
+    const list: WizardCustomerOption[] = items.map((c) => ({
+      id: c.id,
+      full_name: c.full_name,
+      phone: c.phone,
+      national_id_number: c.national_id_number,
+      balance_owed: c.balance_owed,
+    }));
+    const prefilled = prefilledSupabaseCustomerQuery.data?.customer;
+    if (prefilled && !list.some((item) => item.id === prefilled.id)) {
+      list.unshift({
+        id: prefilled.id,
+        full_name: prefilled.full_name,
+        phone: prefilled.phone,
+        national_id_number: prefilled.national_id_number,
+        balance_owed: prefilled.balance_owed,
+      });
+    }
+    return list;
+  }, [isSupabaseSales, mockCustomersQuery.data, supabaseCustomersQuery.data, prefilledSupabaseCustomerQuery.data]);
+
+  const customersLoading = isSupabaseSales
+    ? supabaseCustomersQuery.isLoading
+    : mockCustomersQuery.isLoading;
+  const customersError = isSupabaseSales ? supabaseCustomersQuery.error : mockCustomersQuery.error;
+  const refetchCustomers = isSupabaseSales
+    ? supabaseCustomersQuery.refetch
+    : mockCustomersQuery.refetch;
+
+  const mockBikesQuery = useQuery({
     queryKey: ['mock-motorcycles', actor.id, actor.role, 'for-sale'],
     queryFn: () => listMockMotorcyclesForSales(actor),
+    enabled: !isSupabaseSales,
   });
 
+  const supabaseBikesQuery = useEligibleSalesBikes(isSupabaseSales);
+
+  const bikes: WizardBikeOption[] = useMemo(() => {
+    if (!isSupabaseSales) {
+      return (mockBikesQuery.data ?? []).map((b) => ({
+        id: b.id,
+        vin: b.vin,
+        brand: b.brand,
+        model_name: b.model_name,
+        color: b.color,
+        year: b.year,
+        list_price: 'list_price' in b && b.list_price ? b.list_price : 0,
+        status: b.status,
+        is_available: b.status === 'In Stock' && !b.open_sale_id,
+        open_sale_id: b.open_sale_id,
+        reserved_for_customer_id: b.open_sale_customer_id,
+        photo: b.photos[0],
+        body_type: b.body_type,
+      }));
+    }
+    return (supabaseBikesQuery.data ?? []).map((b) => ({
+      id: b.id,
+      vin: b.vin,
+      brand: b.brand,
+      model_name: b.model_name,
+      color: b.color,
+      year: b.year,
+      list_price: b.list_price,
+      status: b.status,
+      is_available: b.is_available,
+      open_sale_id: b.open_sale_id,
+      reserved_for_customer_id: b.reserved_for_customer_id,
+    }));
+  }, [isSupabaseSales, mockBikesQuery.data, supabaseBikesQuery.data]);
+
+  const bikesLoading = isSupabaseSales ? supabaseBikesQuery.isLoading : mockBikesQuery.isLoading;
+  const bikesError = isSupabaseSales ? supabaseBikesQuery.error : mockBikesQuery.error;
+  const refetchBikes = isSupabaseSales ? supabaseBikesQuery.refetch : mockBikesQuery.refetch;
+
   const createCustMut = useMutation({
-    mutationFn: () =>
-      createMockCustomerForSales(actor, {
+    mutationFn: () => {
+      if (isSupabaseSales) {
+        return services.customers.create(actor, {
+          full_name: quickCust.full_name.trim(),
+          phone: quickCust.phone.trim(),
+          email: quickCust.email.trim() || undefined,
+          address: quickCust.address.trim(),
+          national_id_number: quickCust.national_id_number.trim(),
+        });
+      }
+      return createMockCustomerForSales(actor, {
         full_name: quickCust.full_name,
         phone: quickCust.phone,
         email: quickCust.email || undefined,
         address: quickCust.address,
         national_id_number: quickCust.national_id_number,
-      }),
+      });
+    },
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['mock-customers'] });
+      qc.invalidateQueries({ queryKey: ['customers'] });
+      qc.invalidateQueries({ queryKey: ['customer'] });
+      qc.invalidateQueries({ queryKey: ['sales-wizard-customers'] });
+      setQuickCustFieldErrors({});
+      setQuickCustFormError(null);
       setSelectedCustomerId(created.id);
       setShowQuickCreate(false);
       setQuickCust({
@@ -147,41 +311,123 @@ export default function NewSalePage() {
       });
       toast.success(`Customer ${created.full_name} created & selected.`);
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Failed to create customer.'),
+    onError: (e) => {
+      if (e instanceof ServiceError && e.field) {
+        setQuickCustFieldErrors({ [e.field]: e.message });
+        setQuickCustFormError(null);
+      } else {
+        setQuickCustFieldErrors({});
+        setQuickCustFormError(e instanceof Error ? e.message : 'Failed to create customer.');
+      }
+      toast.error(e instanceof Error ? e.message : 'Failed to create customer.');
+    },
   });
 
   const createSaleMut = useMutation({
-    mutationFn: (payload: Parameters<typeof services.sales.create>[1]) =>
-      services.sales.create(actor, payload),
+    mutationFn: async (
+      payload: Parameters<typeof services.sales.create>[1],
+    ): Promise<{
+      sale: SaleDTO;
+      initial_receipt?: PaymentEnrichedDTO;
+      warranty?: WarrantyEnrichedDTO;
+      exchangeLinked?: boolean;
+      exchangeLinkError?: string;
+    }> => {
+      const created = await services.sales.create(actor, payload);
+      if (payload.exchange_return_id && isReturnsSupabaseEnabled()) {
+        try {
+          await services.returns.linkExchangeSale(
+            actor,
+            payload.exchange_return_id,
+            created.sale.id,
+          );
+          return { ...created, exchangeLinked: true };
+        } catch (err) {
+          return {
+            ...created,
+            exchangeLinked: false,
+            exchangeLinkError:
+              err instanceof Error ? err.message : 'Unable to link exchange return automatically.',
+          };
+        }
+      }
+      return {
+        ...created,
+        exchangeLinked: Boolean(created.sale.exchange_return_id),
+      };
+    },
     onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ['sales'] });
-      qc.invalidateQueries({ queryKey: ['motorcycles'] });
+      setSubmitFieldErrors({});
+      setSubmitFormError(null);
+      invalidateSalesAndRelatedQueries(qc, res.sale.id);
+      if (exchangeReturnId) {
+        invalidateReturnsAndWarrantyQueries(qc, {
+          returnId: exchangeReturnId,
+          saleId: res.sale.id,
+        });
+      }
       qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
-      qc.invalidateQueries({ queryKey: ['payments'] });
-      qc.invalidateQueries({ queryKey: ['warranties'] });
       qc.invalidateQueries({ queryKey: ['returns'] });
-      qc.invalidateQueries({ queryKey: ['dashboard'] });
-      qc.invalidateQueries({ queryKey: ['audit-logs'] });
       setCompletedResult(res);
       setStep(5);
-      if (res.sale.discount_approval_status === 'Pending') {
-        toast.info('Sale saved — awaiting Manager/Owner discount approval.');
+      if (res.exchangeLinkError) {
+        toast.warning(`Sale ${res.sale.sale_no} saved, but linking to return failed.`);
+      } else if (res.sale.discount_approval_status === 'Pending') {
+        toast.info('Sale saved — awaiting discount approval.');
       } else {
         toast.success(`Sale ${res.sale.sale_no} created!`);
       }
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Unable to complete sale.'),
+    onError: (e) => {
+      if (e instanceof ServiceError && e.field) {
+        setSubmitFieldErrors({ [e.field]: e.message });
+        setSubmitFormError(null);
+      } else {
+        setSubmitFieldErrors({});
+        setSubmitFormError(e instanceof Error ? e.message : 'Unable to complete sale.');
+      }
+      toast.error(e instanceof Error ? e.message : 'Unable to complete sale.');
+    },
+  });
+
+  const retryLinkExchangeMut = useMutation({
+    mutationFn: () =>
+      services.returns.linkExchangeSale(actor, exchangeReturnId, completedResult!.sale.id),
+    onSuccess: () => {
+      if (completedResult) {
+        setCompletedResult({
+          ...completedResult,
+          exchangeLinked: true,
+          exchangeLinkError: undefined,
+        });
+      }
+      invalidateReturnsAndWarrantyQueries(qc, {
+        returnId: exchangeReturnId,
+        saleId: completedResult?.sale.id,
+      });
+      toast.success('Exchange replacement sale linked to return.');
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Unable to link exchange return.';
+      if (completedResult) {
+        setCompletedResult({ ...completedResult, exchangeLinkError: msg });
+      }
+      toast.error(msg);
+    },
   });
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
+
+  const customerReservedBikes = useMemo(() => {
+    if (!selectedCustomerId) return [];
+    return bikes.filter(
+      (b) => b.reserved_for_customer_id === selectedCustomerId && Boolean(b.open_sale_id),
+    );
+  }, [bikes, selectedCustomerId]);
+
   const selectableBikes = useMemo(() => {
     return bikes.filter((b) => {
-      const eligibleStatus =
-        b.status === 'In Stock' ||
-        (b.status === 'Reserved' &&
-          b.open_sale_customer_id === selectedCustomerId &&
-          !b.open_sale_id);
-      if (!eligibleStatus) return false;
+      if (!b.is_available) return false;
       if (bikeSearch.trim()) {
         const q = bikeSearch.trim().toLowerCase();
         return (
@@ -193,11 +439,13 @@ export default function NewSalePage() {
       }
       return true;
     });
-  }, [bikes, selectedCustomerId, bikeSearch]);
+  }, [bikes, bikeSearch]);
 
-  const selectedBike = bikes.find((b) => b.id === selectedBikeId) as
-    | (MotorcycleDTO & { list_price: number })
-    | undefined;
+  const selectedBike = bikes.find((b) => b.id === selectedBikeId && b.is_available);
+  const prefilledUnavailableBike =
+    !selectedBike && selectedBikeId
+      ? bikes.find((b) => b.id === selectedBikeId && !b.is_available)
+      : undefined;
 
   const listPriceMinor = selectedBike?.list_price ?? 0;
   const discountMinor = Math.max(0, majorToMinor(Number(discountMajor) || 0));
@@ -232,6 +480,7 @@ export default function NewSalePage() {
   }, [planType, finalPriceMinor, depositMinor, instCount, instInterval, firstDueDate]);
 
   const filteredCustomers = useMemo(() => {
+    if (isSupabaseSales) return customers;
     if (!customerSearch.trim()) return customers;
     const q = customerSearch.trim().toLowerCase();
     return customers.filter(
@@ -240,7 +489,7 @@ export default function NewSalePage() {
         c.phone.toLowerCase().includes(q) ||
         c.national_id_number.toLowerCase().includes(q),
     );
-  }, [customers, customerSearch]);
+  }, [isSupabaseSales, customers, customerSearch]);
 
   const paymentAmountMinor =
     planType === 'full' ? finalPriceMinor : depositMinor;
@@ -290,17 +539,30 @@ export default function NewSalePage() {
     navigate(backTarget);
   };
 
-  const handleSubmitSale = async () => {
-    if (!selectedCustomerId || !selectedBikeId) return;
+  const handleSubmitSale = () => {
+    if (!selectedCustomerId || !selectedBikeId || createSaleMut.isPending) return;
+    setSubmitFieldErrors({});
+    setSubmitFormError(null);
 
-    if (!discountRequiresApproval && paymentAmountMinor > 0) {
-      if ((payMethod === 'bank' || payMethod === 'mobile') && !payRef.trim()) {
-        toast.error(`Reference number is required for ${payMethod} payments.`);
-        return;
-      }
+    if (discountRequiresApproval) {
+      createSaleMut.mutate({
+        customer_id: selectedCustomerId,
+        motorcycle_id: selectedBikeId,
+        discount: discountMinor,
+        discount_reason: discountReason.trim(),
+        exchange_return_id: exchangeReturnId || undefined,
+      });
+      return;
     }
 
-    await createSaleMut.mutateAsync({
+    if (paymentAmountMinor > 0 && (payMethod === 'bank' || payMethod === 'mobile') && !payRef.trim()) {
+      const msg = `Reference number is required for ${payMethod} payments.`;
+      setSubmitFieldErrors({ reference_no: msg });
+      toast.error(msg);
+      return;
+    }
+
+    createSaleMut.mutate({
       customer_id: selectedCustomerId,
       motorcycle_id: selectedBikeId,
       discount: discountMinor,
@@ -316,7 +578,7 @@ export default function NewSalePage() {
             }
           : undefined,
       initial_payment:
-        discountRequiresApproval || paymentAmountMinor <= 0
+        paymentAmountMinor <= 0
           ? undefined
           : {
               amount: paymentAmountMinor,
@@ -330,7 +592,7 @@ export default function NewSalePage() {
 
   const canAdvanceFromStep = (): boolean => {
     if (step === 0) return Boolean(selectedCustomerId);
-    if (step === 1) return Boolean(selectedBikeId);
+    if (step === 1) return Boolean(selectedBike && selectedBike.is_available);
     if (step === 2) {
       if (discountMinor > listPriceMinor) return false;
       if (discountMinor > 0 && discountReason.trim().length < 3) return false;
@@ -375,7 +637,13 @@ export default function NewSalePage() {
       <WizardStepper
         steps={WIZARD_STEPS}
         currentStepIndex={step}
-        onStepClick={step < 5 ? (idx) => setStep(idx) : undefined}
+        onStepClick={
+          step < 5
+            ? (idx) => {
+                if (idx < step) setStep(idx);
+              }
+            : undefined
+        }
       />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -401,60 +669,106 @@ export default function NewSalePage() {
 
                   {showQuickCreate ? (
                     <div className="space-y-3 rounded-input border border-border bg-slate-50 p-4">
+                      {quickCustFormError && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-input border border-danger/30 bg-danger-tint px-3 py-2 text-xs text-danger"
+                        >
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>{quickCustFormError}</span>
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                           <Label htmlFor="qc-name">Full Name *</Label>
                           <Input
                             id="qc-name"
                             value={quickCust.full_name}
-                            onChange={(e) =>
-                              setQuickCust((p) => ({ ...p, full_name: e.target.value }))
-                            }
+                            aria-invalid={Boolean(quickCustFieldErrors.full_name)}
+                            onChange={(e) => {
+                              setQuickCust((p) => ({ ...p, full_name: e.target.value }));
+                              setQuickCustFieldErrors((prev) => ({ ...prev, full_name: '' }));
+                            }}
                           />
+                          {quickCustFieldErrors.full_name && (
+                            <p role="alert" className="text-xs text-danger">
+                              {quickCustFieldErrors.full_name}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="qc-phone">Phone (+251) *</Label>
                           <Input
                             id="qc-phone"
                             value={quickCust.phone}
-                            onChange={(e) =>
-                              setQuickCust((p) => ({ ...p, phone: e.target.value }))
-                            }
+                            aria-invalid={Boolean(quickCustFieldErrors.phone)}
+                            onChange={(e) => {
+                              setQuickCust((p) => ({ ...p, phone: e.target.value }));
+                              setQuickCustFieldErrors((prev) => ({ ...prev, phone: '' }));
+                            }}
                           />
+                          {quickCustFieldErrors.phone && (
+                            <p role="alert" className="text-xs text-danger">
+                              {quickCustFieldErrors.phone}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="qc-nid">National ID No. *</Label>
                           <Input
                             id="qc-nid"
                             value={quickCust.national_id_number}
-                            onChange={(e) =>
+                            aria-invalid={Boolean(quickCustFieldErrors.national_id_number)}
+                            onChange={(e) => {
                               setQuickCust((p) => ({
                                 ...p,
                                 national_id_number: e.target.value,
-                              }))
-                            }
+                              }));
+                              setQuickCustFieldErrors((prev) => ({ ...prev, national_id_number: '' }));
+                            }}
                           />
+                          {quickCustFieldErrors.national_id_number && (
+                            <p role="alert" className="text-xs text-danger">
+                              {quickCustFieldErrors.national_id_number}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="qc-addr">Address *</Label>
                           <Input
                             id="qc-addr"
                             value={quickCust.address}
-                            onChange={(e) =>
-                              setQuickCust((p) => ({ ...p, address: e.target.value }))
-                            }
+                            aria-invalid={Boolean(quickCustFieldErrors.address)}
+                            onChange={(e) => {
+                              setQuickCust((p) => ({ ...p, address: e.target.value }));
+                              setQuickCustFieldErrors((prev) => ({ ...prev, address: '' }));
+                            }}
                           />
+                          {quickCustFieldErrors.address && (
+                            <p role="alert" className="text-xs text-danger">
+                              {quickCustFieldErrors.address}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <Button
                         type="button"
                         onClick={() => {
+                          setQuickCustFieldErrors({});
+                          setQuickCustFormError(null);
                           if (!quickCust.full_name.trim() || !isValidEthiopianPhone(quickCust.phone)) {
-                            toast.error('Enter valid full name and +251 phone.');
+                            setQuickCustFieldErrors({
+                              ...(!quickCust.full_name.trim() ? { full_name: 'Full name is required.' } : {}),
+                              ...(!isValidEthiopianPhone(quickCust.phone)
+                                ? { phone: 'Enter a valid +251 phone number.' }
+                                : {}),
+                            });
                             return;
                           }
                           if (!quickCust.national_id_number.trim()) {
-                            toast.error('National ID number is required.');
+                            setQuickCustFieldErrors({
+                              national_id_number: 'National ID number is required.',
+                            });
                             return;
                           }
                           createCustMut.mutate();
@@ -475,33 +789,56 @@ export default function NewSalePage() {
                           className="pl-9"
                         />
                       </div>
-                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                        {filteredCustomers.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            aria-pressed={selectedCustomerId === c.id}
-                            onClick={() => setSelectedCustomerId(c.id)}
-                            className={`flex w-full items-center justify-between rounded-input border p-3 text-left transition ${
-                              selectedCustomerId === c.id
-                                ? 'border-ember bg-ember-tint/50'
-                                : 'border-border hover:bg-muted/50'
-                            }`}
-                          >
-                            <div>
-                              <p className="font-semibold text-sm">{c.full_name}</p>
-                              <p className="text-xs text-muted-foreground">
-                                {c.phone} · ID: {c.national_id_number}
-                              </p>
-                            </div>
-                            {c.balance_owed > 0 && (
-                              <span className="text-xs font-medium text-warning">
-                                Owes <Money amount={c.balance_owed} />
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
+                      {customersError ? (
+                        <div className="rounded-input border border-danger/30 bg-danger-tint p-4 text-sm text-danger space-y-2">
+                          <p>
+                            {customersError instanceof Error
+                              ? customersError.message
+                              : 'Unable to load customers.'}
+                          </p>
+                          <Button type="button" size="sm" variant="outline" onClick={() => refetchCustomers()}>
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            Retry
+                          </Button>
+                        </div>
+                      ) : customersLoading ? (
+                        <div className="space-y-2">
+                          <Skeleton className="h-14 w-full" />
+                          <Skeleton className="h-14 w-full" />
+                        </div>
+                      ) : filteredCustomers.length === 0 ? (
+                        <p className="py-8 text-center text-sm text-muted-foreground">
+                          No matching customers found. Try adjusting your search or create one above.
+                        </p>
+                      ) : (
+                        <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                          {filteredCustomers.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              aria-pressed={selectedCustomerId === c.id}
+                              onClick={() => setSelectedCustomerId(c.id)}
+                              className={`flex w-full items-center justify-between rounded-input border p-3 text-left transition ${
+                                selectedCustomerId === c.id
+                                  ? 'border-ember bg-ember-tint/50'
+                                  : 'border-border hover:bg-muted/50'
+                              }`}
+                            >
+                              <div>
+                                <p className="font-semibold text-sm">{c.full_name}</p>
+                                <p className="text-xs text-muted-foreground">
+                                  {c.phone} · ID: {c.national_id_number}
+                                </p>
+                              </div>
+                              {c.balance_owed > 0 && (
+                                <span className="text-xs font-medium text-warning">
+                                  Owes <Money amount={c.balance_owed} />
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -511,6 +848,57 @@ export default function NewSalePage() {
               {step === 1 && (
                 <div className="space-y-4">
                   <h2 className="font-heading text-lg font-bold">2. Select Motorcycle (by VIN)</h2>
+
+                  {customerReservedBikes.length > 0 && (
+                    <div className="rounded-input border border-info/30 bg-info-tint/60 p-4 space-y-2.5 text-sm">
+                      <div className="flex items-start gap-2">
+                        <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
+                        <div>
+                          <p className="font-semibold text-foreground">
+                            Existing reserved motorcycle for {selectedCustomer?.full_name ?? 'this customer'}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Reserved bikes continue on their existing sale rather than starting a new one.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        {customerReservedBikes.map((rb) => (
+                          <div
+                            key={rb.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border bg-background px-3 py-2 text-xs"
+                          >
+                            <div>
+                              <p className="font-semibold">
+                                {rb.brand} {rb.model_name} · {rb.color}
+                              </p>
+                              <p className="font-mono text-muted-foreground">{rb.vin}</p>
+                            </div>
+                            <Button asChild size="sm" variant="outline">
+                              <Link to={`/portal/sales/${rb.open_sale_id}`}>Continue sale</Link>
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {prefilledUnavailableBike && (
+                    <div className="rounded-input border border-warning/30 bg-warning-tint p-3 text-xs text-warning space-y-1">
+                      <p className="font-semibold">
+                        Prefilled bike ({prefilledUnavailableBike.vin}) is currently{' '}
+                        {prefilledUnavailableBike.status} and cannot start a new sale.
+                      </p>
+                      {prefilledUnavailableBike.open_sale_id && (
+                        <Button asChild size="sm" variant="outline">
+                          <Link to={`/portal/sales/${prefilledUnavailableBike.open_sale_id}`}>
+                            Continue sale
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <Input
@@ -520,15 +908,31 @@ export default function NewSalePage() {
                       className="pl-9"
                     />
                   </div>
-                  <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
-                    {selectableBikes.length === 0 ? (
-                      <p className="py-8 text-center text-sm text-muted-foreground">
-                        No In Stock motorcycles match your search.
+                  {bikesError ? (
+                    <div className="rounded-input border border-danger/30 bg-danger-tint p-4 text-sm text-danger space-y-2">
+                      <p>
+                        {bikesError instanceof Error
+                          ? bikesError.message
+                          : 'Unable to load eligible motorcycles.'}
                       </p>
-                    ) : (
-                      selectableBikes.map((b) => {
-                        const listP = 'list_price' in b && b.list_price ? b.list_price : 0;
-                        return (
+                      <Button type="button" size="sm" variant="outline" onClick={() => refetchBikes()}>
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Retry
+                      </Button>
+                    </div>
+                  ) : bikesLoading ? (
+                    <div className="space-y-2">
+                      <Skeleton className="h-16 w-full" />
+                      <Skeleton className="h-16 w-full" />
+                    </div>
+                  ) : (
+                    <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                      {selectableBikes.length === 0 ? (
+                        <p className="py-8 text-center text-sm text-muted-foreground">
+                          No In Stock motorcycles match your search.
+                        </p>
+                      ) : (
+                        selectableBikes.map((b) => (
                           <button
                             key={b.id}
                             type="button"
@@ -543,7 +947,7 @@ export default function NewSalePage() {
                             <div className="flex items-center gap-3 min-w-0">
                               <div className="h-12 w-18 shrink-0 overflow-hidden rounded border border-border">
                                 <BikeIllustration
-                                  photo={b.photos[0]}
+                                  photo={b.photo}
                                   bodyType={b.body_type}
                                   color={b.color}
                                 />
@@ -559,15 +963,15 @@ export default function NewSalePage() {
                             </div>
                             <div className="text-right shrink-0">
                               <p className="font-semibold text-sm">
-                                <Money amount={listP} />
+                                <Money amount={b.list_price} />
                               </p>
                               <StatusBadge status={b.status} />
                             </div>
                           </button>
-                        );
-                      })
-                    )}
-                  </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -594,8 +998,18 @@ export default function NewSalePage() {
                         max={minorToMajor(listPriceMinor)}
                         step="500"
                         value={discountMajor}
-                        onChange={(e) => setDiscountMajor(e.target.value)}
+                        aria-invalid={Boolean(submitFieldErrors.discount)}
+                        onChange={(e) => {
+                          setDiscountMajor(e.target.value);
+                          setSubmitFieldErrors((prev) => ({ ...prev, discount: '' }));
+                          setSubmitFormError(null);
+                        }}
                       />
+                      {submitFieldErrors.discount && (
+                        <p role="alert" className="text-xs text-danger">
+                          {submitFieldErrors.discount}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -606,16 +1020,26 @@ export default function NewSalePage() {
                         id="discount-reason"
                         rows={2}
                         value={discountReason}
-                        onChange={(e) => setDiscountReason(e.target.value)}
+                        aria-invalid={Boolean(submitFieldErrors.discount_reason)}
+                        onChange={(e) => {
+                          setDiscountReason(e.target.value);
+                          setSubmitFieldErrors((prev) => ({ ...prev, discount_reason: '' }));
+                          setSubmitFormError(null);
+                        }}
                         placeholder="Explain reason for discount..."
                       />
+                      {submitFieldErrors.discount_reason && (
+                        <p role="alert" className="text-xs text-danger">
+                          {submitFieldErrors.discount_reason}
+                        </p>
+                      )}
                       {discountRequiresApproval ? (
                         <div className="flex items-start gap-2.5 rounded-input border border-warning/30 bg-warning-tint p-3 text-xs text-warning">
                           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                           <span>
                             As Sales Staff, applying a discount puts this sale in{' '}
-                            <strong>Pending Approval</strong>. Payments will remain blocked until a
-                            Manager or Owner approves.
+                            <strong>Awaiting discount approval</strong>. Payment plan and payment
+                            steps will be skipped until a Manager or Owner approves.
                           </span>
                         </div>
                       ) : (
@@ -676,8 +1100,18 @@ export default function NewSalePage() {
                         min={1}
                         max={minorToMajor(finalPriceMinor) - 1}
                         value={depositMajor}
-                        onChange={(e) => setDepositMajor(e.target.value)}
+                        aria-invalid={Boolean(submitFieldErrors.amount)}
+                        onChange={(e) => {
+                          setDepositMajor(e.target.value);
+                          setSubmitFieldErrors((prev) => ({ ...prev, amount: '' }));
+                          setSubmitFormError(null);
+                        }}
                       />
+                      {submitFieldErrors.amount && (
+                        <p role="alert" className="text-xs text-danger">
+                          {submitFieldErrors.amount}
+                        </p>
+                      )}
                       <p className="text-xs text-muted-foreground">
                         Remaining balance:{' '}
                         <Money amount={Math.max(0, finalPriceMinor - depositMinor)} />
@@ -696,7 +1130,11 @@ export default function NewSalePage() {
                             min={0}
                             max={minorToMajor(finalPriceMinor) - 1}
                             value={depositMajor}
-                            onChange={(e) => setDepositMajor(e.target.value)}
+                            aria-invalid={Boolean(submitFieldErrors.amount)}
+                            onChange={(e) => {
+                              setDepositMajor(e.target.value);
+                              setSubmitFieldErrors((prev) => ({ ...prev, amount: '' }));
+                            }}
                           />
                         </div>
                         <div className="space-y-1">
@@ -707,14 +1145,26 @@ export default function NewSalePage() {
                             min={2}
                             max={24}
                             value={instCount}
-                            onChange={(e) => setInstCount(e.target.value)}
+                            aria-invalid={Boolean(submitFieldErrors.installment_count)}
+                            onChange={(e) => {
+                              setInstCount(e.target.value);
+                              setSubmitFieldErrors((prev) => ({ ...prev, installment_count: '' }));
+                            }}
                           />
+                          {submitFieldErrors.installment_count && (
+                            <p role="alert" className="text-xs text-danger">
+                              {submitFieldErrors.installment_count}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="inst-interval">Interval</Label>
                           <Select
                             value={instInterval}
-                            onValueChange={(v) => setInstInterval(v as InstallmentInterval)}
+                            onValueChange={(v) => {
+                              setInstInterval(v as InstallmentInterval);
+                              setSubmitFieldErrors((prev) => ({ ...prev, interval: '' }));
+                            }}
                           >
                             <SelectTrigger id="inst-interval">
                               <SelectValue />
@@ -725,6 +1175,11 @@ export default function NewSalePage() {
                               <SelectItem value="monthly">Monthly</SelectItem>
                             </SelectContent>
                           </Select>
+                          {submitFieldErrors.interval && (
+                            <p role="alert" className="text-xs text-danger">
+                              {submitFieldErrors.interval}
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="inst-due">First Due Date</Label>
@@ -732,8 +1187,17 @@ export default function NewSalePage() {
                             id="inst-due"
                             type="date"
                             value={firstDueDate}
-                            onChange={(e) => setFirstDueDate(e.target.value)}
+                            aria-invalid={Boolean(submitFieldErrors.first_due_date)}
+                            onChange={(e) => {
+                              setFirstDueDate(e.target.value);
+                              setSubmitFieldErrors((prev) => ({ ...prev, first_due_date: '' }));
+                            }}
                           />
+                          {submitFieldErrors.first_due_date && (
+                            <p role="alert" className="text-xs text-danger">
+                              {submitFieldErrors.first_due_date}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -823,10 +1287,20 @@ export default function NewSalePage() {
                             <Input
                               id="pay-ref"
                               value={payRef}
-                              onChange={(e) => setPayRef(e.target.value)}
+                              aria-invalid={Boolean(submitFieldErrors.reference_no)}
+                              onChange={(e) => {
+                                setPayRef(e.target.value);
+                                setSubmitFieldErrors((prev) => ({ ...prev, reference_no: '' }));
+                                setSubmitFormError(null);
+                              }}
                               placeholder="CBE-TX-... or TELE-..."
                               required
                             />
+                            {submitFieldErrors.reference_no && (
+                              <p role="alert" className="text-xs text-danger">
+                                {submitFieldErrors.reference_no}
+                              </p>
+                            )}
                           </div>
                         )}
                         <div className="space-y-1.5 sm:col-span-2">
@@ -834,9 +1308,18 @@ export default function NewSalePage() {
                           <Input
                             id="pay-note"
                             value={payNote}
-                            onChange={(e) => setPayNote(e.target.value)}
+                            aria-invalid={Boolean(submitFieldErrors.note)}
+                            onChange={(e) => {
+                              setPayNote(e.target.value);
+                              setSubmitFieldErrors((prev) => ({ ...prev, note: '' }));
+                            }}
                             placeholder="Downpayment / full cash settlement..."
                           />
+                          {submitFieldErrors.note && (
+                            <p role="alert" className="text-xs text-danger">
+                              {submitFieldErrors.note}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <p className="text-xs text-muted-foreground">
@@ -856,10 +1339,12 @@ export default function NewSalePage() {
                         <CheckCircle2 className="h-5 w-5 text-success" />
                         <h2 className="font-heading text-lg font-bold">
                           {completedResult.sale.discount_approval_status === 'Pending'
-                            ? 'Sale Saved — Discount Pending Approval'
+                            ? 'Awaiting discount approval'
                             : completedResult.sale.status === 'Completed'
-                              ? 'Sale Completed — Motorcycle Sold & Warranty Activated'
-                              : 'Sale Saved — Motorcycle Reserved'}
+                              ? 'Sold — Sale Completed'
+                              : completedResult.sale.status === 'Active'
+                                ? 'Installment Plan Active — Motorcycle Reserved'
+                                : 'Reserved — Deposit Recorded'}
                         </h2>
                       </div>
                       <StatusBadge status={completedResult.sale.status} pulseOnce />
@@ -872,36 +1357,113 @@ export default function NewSalePage() {
                       </span>
                     </p>
 
-                    {completedResult.warranty && (
+                    {completedResult.sale.discount_approval_status === 'Pending' && (
+                      <p className="text-xs text-muted-foreground">
+                        Saved without a payment plan or initial payment. Once a Manager or Owner
+                        approves the discount, record the first payment on the sale detail page.
+                      </p>
+                    )}
+
+                    {(completedResult.warranty || completedResult.sale.warranty_id) && (
                       <div className="flex items-center gap-2 pt-1 text-sm font-medium text-success">
                         <ShieldCheck className="h-4 w-4" />
-                        Warranty automatically activated until{' '}
-                        {formatDate(completedResult.warranty.end_date)}
+                        Warranty created automatically
+                        {(completedResult.warranty?.end_date ||
+                          completedResult.sale.warranty_end_date) &&
+                          ` (valid until ${formatDate(
+                            completedResult.warranty?.end_date ??
+                              completedResult.sale.warranty_end_date!,
+                          )})`}
+                      </div>
+                    )}
+
+                    {exchangeReturnId && completedResult.exchangeLinkError && (
+                      <div className="rounded-input border border-warning/40 bg-warning-tint p-3 text-xs space-y-2">
+                        <p className="font-semibold text-warning">
+                          Exchange sale created, but linking to the return failed:
+                        </p>
+                        <p className="text-foreground">{completedResult.exchangeLinkError}</p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={retryLinkExchangeMut.isPending}
+                          onClick={() => retryLinkExchangeMut.mutate()}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {retryLinkExchangeMut.isPending ? 'Linking...' : 'Link to return'}
+                        </Button>
                       </div>
                     )}
 
                     <div className="flex flex-wrap gap-2 pt-2">
                       <Button asChild size="sm">
-                        <Link to={`/portal/sales/${completedResult.sale.id}`}>
+                        <Link
+                          to={`/portal/sales/${completedResult.sale.id}`}
+                          state={
+                            exchangeReturnId && completedResult.exchangeLinkError
+                              ? {
+                                  exchangeLinkReturnId: exchangeReturnId,
+                                  exchangeLinkError: completedResult.exchangeLinkError,
+                                }
+                              : undefined
+                          }
+                        >
                           View Sale Detail
                         </Link>
                       </Button>
-                      {completedResult.warranty && permissions.canManageWarranty(actor.role) && (
-                        <Button asChild size="sm" variant="outline">
-                          <Link to={`/portal/warranty/${completedResult.warranty.id}`}>
-                            Open Warranty
-                          </Link>
-                        </Button>
-                      )}
+                      {(completedResult.warranty || completedResult.sale.warranty_id) &&
+                        permissions.canManageWarranty(actor.role) &&
+                        (isSupabaseSales && !isReturnsSupabaseEnabled() ? (
+                          <TooltipProvider>
+                            <Tooltip delayDuration={120}>
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0} className="inline-flex cursor-not-allowed">
+                                  <Button size="sm" variant="outline" disabled>
+                                    Open Warranty
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Warranty is not connected to the database yet
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        ) : (
+                          <Button asChild size="sm" variant="outline">
+                            <Link
+                              to={`/portal/warranty/${
+                                completedResult.warranty?.id ?? completedResult.sale.warranty_id
+                              }`}
+                            >
+                              Open Warranty
+                            </Link>
+                          </Button>
+                        ))}
                     </div>
                   </div>
 
                   {completedResult.initial_receipt && (
                     <ReceiptView
                       payment={completedResult.initial_receipt}
-                      remainingBalance={completedResult.sale.balance_due}
+                      remainingBalance={
+                        completedResult.initial_receipt.remaining_balance_after ??
+                        completedResult.sale.balance_due
+                      }
                     />
                   )}
+                </div>
+              )}
+
+              {step < 5 && (submitFormError || Object.values(submitFieldErrors).some(Boolean)) && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-input border border-danger/30 bg-danger-tint px-3 py-2 text-xs text-danger"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {submitFormError ??
+                      Object.values(submitFieldErrors).find((msg) => Boolean(msg))}
+                  </span>
                 </div>
               )}
 
@@ -911,14 +1473,26 @@ export default function NewSalePage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setStep((s) => Math.max(0, s - 1))}
-                    disabled={step === 0}
+                    onClick={() => {
+                      setSubmitFieldErrors({});
+                      setSubmitFormError(null);
+                      setStep((s) => Math.max(0, s - 1));
+                    }}
+                    disabled={step === 0 || createSaleMut.isPending}
                   >
                     <ArrowLeft className="h-4 w-4" />
                     Back
                   </Button>
 
-                  {step < 4 ? (
+                  {step === 2 && discountRequiresApproval ? (
+                    <Button
+                      type="button"
+                      onClick={handleSubmitSale}
+                      disabled={!canAdvanceFromStep() || createSaleMut.isPending}
+                    >
+                      {createSaleMut.isPending ? 'Submitting...' : 'Submit for Approval'}
+                    </Button>
+                  ) : step < 4 ? (
                     <Button
                       type="button"
                       disabled={!canAdvanceFromStep()}
@@ -935,9 +1509,7 @@ export default function NewSalePage() {
                     >
                       {createSaleMut.isPending
                         ? 'Processing...'
-                        : discountRequiresApproval
-                          ? 'Submit for Approval'
-                          : 'Complete Sale & Generate Receipt'}
+                        : 'Complete Sale & Generate Receipt'}
                     </Button>
                   )}
                 </div>
@@ -1002,9 +1574,15 @@ export default function NewSalePage() {
               <Separator />
 
               <div className="space-y-1 text-xs text-muted-foreground">
-                <p>
-                  Plan: <strong className="capitalize text-foreground">{planType}</strong>
-                </p>
+                {discountRequiresApproval ? (
+                  <p>
+                    Approval: <strong className="text-warning">Awaiting discount approval</strong>
+                  </p>
+                ) : (
+                  <p>
+                    Plan: <strong className="capitalize text-foreground">{planType}</strong>
+                  </p>
+                )}
                 {planType !== 'full' && !discountRequiresApproval && (
                   <p>
                     Paying Now: <Money amount={paymentAmountMinor} className="font-semibold text-foreground" />

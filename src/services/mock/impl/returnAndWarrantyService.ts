@@ -1,15 +1,24 @@
 import { differenceInDays, parseISO, startOfDay } from 'date-fns';
 import { permissions } from '@/config/permissions';
-import { calcSalePositivePaid } from '@/lib/finance';
+import { calcCustomerOwes, calcSalePositivePaid } from '@/lib/finance';
+import { formatAddisAbabaDateISO } from '@/lib/format';
 import type { ReturnService, WarrantyService } from '@/services/api';
 import type {
+  PaymentEnrichedDTO,
   ReturnFullDTO,
+  ReturnListResultDTO,
   ReturnRecord,
+  SaleDTO,
   Warranty,
   WarrantyEnrichedDTO,
+  WarrantyListResultDTO,
 } from '@/types';
 import { getDb, saveDb, ServiceError, simulateLatency } from '../store';
-import { appendAudit, maskReturnForRole } from '../rules/masking';
+import {
+  appendAudit,
+  maskReturnForRole,
+  maskSaleForRole,
+} from '../rules/masking';
 import {
   assertManagerOrOwner,
   assertPermission,
@@ -61,6 +70,91 @@ export const mockReturnService: ReturnService = {
       .map((r) => maskReturnForRole(r, db, actor.role));
   },
 
+  async listPaged(actor, params) {
+    const all = await this.list(actor);
+    let filtered = all;
+    if (params?.status) {
+      filtered = filtered.filter((r) => r.status === params.status);
+    }
+    if (params?.saleId && actor.role !== 'storekeeper') {
+      filtered = filtered.filter((r) => 'sale_id' in r && r.sale_id === params.saleId);
+    }
+    if ((params?.startDate || params?.endDate) && actor.role !== 'storekeeper') {
+      filtered = filtered.filter((r) => {
+        const d = r.created_at.slice(0, 10);
+        if (params.startDate && d < params.startDate) return false;
+        if (params.endDate && d > params.endDate) return false;
+        return true;
+      });
+    }
+    if (params?.search && params.search.trim()) {
+      const q = params.search.trim().toLowerCase();
+      filtered = filtered.filter((r) => {
+        if ('customer_name' in r) {
+          return (
+            r.customer_name.toLowerCase().includes(q) ||
+            r.customer_phone.toLowerCase().includes(q) ||
+            r.bike_vin.toLowerCase().includes(q) ||
+            r.sale_no.toLowerCase().includes(q) ||
+            r.return_no.toLowerCase().includes(q)
+          );
+        }
+        return r.bike_vin.toLowerCase().includes(q) || r.bike_label.toLowerCase().includes(q);
+      });
+    }
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    filtered.sort((a, b) => {
+      if (sortBy === 'status') return a.status.localeCompare(b.status) * dir;
+      if (sortBy === 'refund_amount' && 'refund_amount' in a && 'refund_amount' in b) {
+        return (a.refund_amount - b.refund_amount) * dir;
+      }
+      if (sortBy === 'customer_name' && 'customer_name' in a && 'customer_name' in b) {
+        return a.customer_name.localeCompare(b.customer_name) * dir;
+      }
+      if (sortBy === 'sale_no' && 'sale_no' in a && 'sale_no' in b) {
+        return a.sale_no.localeCompare(b.sale_no) * dir;
+      }
+      return (new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const items = filtered.slice(page * pageSize, (page + 1) * pageSize);
+    return {
+      items,
+      totalCount: filtered.length,
+      page,
+      pageSize,
+    } satisfies ReturnListResultDTO;
+  },
+
+  async findEligibleSales(actor, search) {
+    await simulateLatency(160, 260);
+    assertPermission(permissions.canRequestReturn(actor.role));
+    const db = getDb();
+    let sales = db.sales.filter((s) => {
+      if (actor.role === 'sales' && s.sold_by !== actor.id) return false;
+      const openReturn = db.returns.some(
+        (r) => r.sale_id === s.id && (r.status === 'Pending' || r.status === 'Approved' || r.status === 'Completed'),
+      );
+      if (openReturn) return false;
+      return s.status === 'Completed';
+    });
+    let masked: SaleDTO[] = sales.map((s) => maskSaleForRole(s, db, actor.role));
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase();
+      masked = masked.filter(
+        (s) =>
+          s.sale_no.toLowerCase().includes(q) ||
+          s.customer_name.toLowerCase().includes(q) ||
+          s.bike_vin.toLowerCase().includes(q),
+      );
+    }
+    return masked.sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
+  },
+
   async getById(actor, id) {
     await simulateLatency(180, 300);
     const db = getDb();
@@ -75,6 +169,33 @@ export const mockReturnService: ReturnService = {
       throw new ServiceError('Access denied to this return record.', 403);
     }
     return maskReturnForRole(ret, db, actor.role);
+  },
+
+  async getRefundPayment(actor, returnId): Promise<PaymentEnrichedDTO | null> {
+    await simulateLatency(120, 200);
+    const db = getDb();
+    const ret = db.returns.find((r) => r.id === returnId);
+    if (!ret) return null;
+    if (actor.role !== 'owner' && actor.role !== 'manager') return null;
+    const pay = db.payments.find(
+      (p) => p.sale_id === ret.sale_id && p.is_refund,
+    );
+    if (!pay) return null;
+    const sale = db.sales.find((s) => s.id === ret.sale_id);
+    const bike = sale ? db.motorcycles.find((b) => b.id === sale.motorcycle_id) : undefined;
+    const model = bike ? db.models.find((m) => m.id === bike.model_id) : undefined;
+    const customer = db.customers.find((c) => c.id === ret.customer_id);
+    const receiver = db.users.find((u) => u.id === pay.received_by);
+    return {
+      ...pay,
+      sale_no: sale?.sale_no ?? '',
+      customer_id: ret.customer_id,
+      customer_name: customer?.full_name ?? '',
+      bike_vin: bike?.vin ?? '',
+      bike_label: model ? `${model.brand} ${model.name}` : 'Motorcycle',
+      received_by_name: receiver?.name ?? 'Staff',
+      remaining_balance_after: sale ? calcCustomerOwes(sale, db.payments, db.returns) : undefined,
+    };
   },
 
   async requestReturn(actor, input) {
@@ -101,7 +222,7 @@ export const mockReturnService: ReturnService = {
     if (input.refund_amount < 0 || input.refund_amount > maxRefund) {
       throw new ServiceError('Refund amount cannot exceed total amount paid on this sale.', 400);
     }
-    if (!input.reason.trim() || !input.condition.trim()) {
+    if (!input.reason.trim() || !(input.condition ?? '').trim()) {
       throw new ServiceError('Reason and bike condition are required.', 400);
     }
 
@@ -112,9 +233,9 @@ export const mockReturnService: ReturnService = {
       motorcycle_id: sale.motorcycle_id,
       customer_id: sale.customer_id,
       reason: input.reason.trim(),
-      condition: input.condition.trim(),
+      condition: (input.condition ?? '').trim(),
       refund_amount: Math.round(input.refund_amount),
-      refund_method: input.refund_method,
+      refund_method: input.refund_method ?? 'cash',
       requested_by: actor.id,
       status: 'Pending',
       is_exchange: input.is_exchange,
@@ -171,11 +292,12 @@ export const mockReturnService: ReturnService = {
     });
 
     // 2. Record negative refund payment
+    const method = ret.refund_method ?? 'cash';
     const refundPayment = createPaymentRecord(db, actor, {
       sale_id: ret.sale_id,
       amount: ret.refund_amount,
-      method: ret.refund_method,
-      reference_no: ret.refund_method === 'cash' ? undefined : `REF-${ret.return_no}`,
+      method,
+      reference_no: method === 'cash' ? undefined : `REF-${ret.return_no}`,
       note: `Refund for ${ret.return_no}: ${ret.reason}`,
       is_refund: true,
     });
@@ -253,7 +375,7 @@ export const mockReturnService: ReturnService = {
     return maskReturnForRole(ret, db, actor.role) as ReturnFullDTO;
   },
 
-  async completeInspection(actor, returnId, outcome, note) {
+  async completeInspection(actor, returnId, outcome, note = '') {
     await simulateLatency(220, 380);
     assertPermission(permissions.canInspectReturn(actor.role));
     const db = getDb();
@@ -290,6 +412,20 @@ export const mockReturnService: ReturnService = {
     saveDb(db);
     return maskReturnForRole(ret, db, actor.role);
   },
+
+  async linkExchangeSale(actor, returnId, saleId) {
+    await simulateLatency(140, 220);
+    assertPermission(permissions.canRequestReturn(actor.role));
+    const db = getDb();
+    const ret = db.returns.find((r) => r.id === returnId);
+    if (!ret) throw new ServiceError('Return record not found.', 404);
+    const sale = db.sales.find((s) => s.id === saleId);
+    if (!sale) throw new ServiceError('Replacement sale not found.', 404);
+    ret.exchange_sale_id = sale.id;
+    sale.exchange_return_id = ret.id;
+    saveDb(db);
+    return maskReturnForRole(ret, db, actor.role) as ReturnFullDTO;
+  },
 };
 
 export const mockWarrantyService: WarrantyService = {
@@ -311,6 +447,32 @@ export const mockWarrantyService: WarrantyService = {
     return list.sort((a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime());
   },
 
+  async listPaged(actor, params) {
+    const all = await this.list(actor, params?.search);
+    let filtered = all;
+    if (params?.status) {
+      filtered = filtered.filter((w) => w.status === params.status);
+    }
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    filtered.sort((a, b) => {
+      if (sortBy === 'effective_status') return a.status.localeCompare(b.status) * dir;
+      if (sortBy === 'customer_name') return a.customer_name.localeCompare(b.customer_name) * dir;
+      if (sortBy === 'end_date') {
+        return (new Date(a.end_date).getTime() - new Date(b.end_date).getTime()) * dir;
+      }
+      return (new Date(a.start_date).getTime() - new Date(b.start_date).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    return {
+      items: filtered.slice(page * pageSize, (page + 1) * pageSize),
+      totalCount: filtered.length,
+      page,
+      pageSize,
+    } satisfies WarrantyListResultDTO;
+  },
+
   async getById(actor, id) {
     await simulateLatency(180, 300);
     assertPermission(permissions.canManageWarranty(actor.role));
@@ -318,6 +480,14 @@ export const mockWarrantyService: WarrantyService = {
     const w = db.warranties.find((item) => item.id === id);
     if (!w) return null;
     return enrichWarranty(w, db);
+  },
+
+  async getBySaleId(actor, saleId) {
+    await simulateLatency(140, 220);
+    assertPermission(permissions.canManageWarranty(actor.role));
+    const db = getDb();
+    const w = db.warranties.find((item) => item.sale_id === saleId);
+    return w ? enrichWarranty(w, db) : null;
   },
 
   async addClaim(actor, warrantyId, input) {
@@ -330,11 +500,12 @@ export const mockWarrantyService: WarrantyService = {
       throw new ServiceError('Cannot log claims on a voided warranty.', 400);
     }
 
+    const status = input.status ?? 'Open';
     w.claims.unshift({
       id: `clm-${Date.now()}`,
-      date: input.date,
+      date: input.date ?? formatAddisAbabaDateISO(),
       issue: input.issue.trim(),
-      status: input.status,
+      status,
       resolution_note: input.resolution_note?.trim() || undefined,
       logged_by: actor.id,
       updated_at: new Date().toISOString(),
@@ -344,7 +515,7 @@ export const mockWarrantyService: WarrantyService = {
       table: 'warranties',
       record_id: w.id,
       old_value: null,
-      new_value: { issue: input.issue.trim(), status: input.status },
+      new_value: { issue: input.issue.trim(), status },
     });
     saveDb(db);
     return enrichWarranty(w, db);

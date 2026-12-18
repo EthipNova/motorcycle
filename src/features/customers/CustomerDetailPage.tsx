@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { appConfig } from '@/config/app';
+import { appConfig, isReturnsSupabaseEnabled } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { strings } from '@/config/strings';
 import { usePortalUser } from '@/hooks/useAuth';
@@ -215,7 +215,7 @@ export default function CustomerDetailPage() {
               Edit Profile
             </Button>
             <PermissionGate allowed={permissions.canCreateSale(actor.role)}>
-              {isSupabaseCustomers ? (
+              {appConfig.dataSources.customers !== appConfig.dataSources.sales ? (
                 <Tooltip delayDuration={120}>
                   <TooltipTrigger asChild>
                     <span tabIndex={0} className="inline-flex cursor-not-allowed">
@@ -225,7 +225,11 @@ export default function CustomerDetailPage() {
                       </Button>
                     </span>
                   </TooltipTrigger>
-                  <TooltipContent>Sales is not connected to the database yet</TooltipContent>
+                  <TooltipContent>
+                    {isSupabaseCustomers
+                      ? 'Sales is not connected to the database yet'
+                      : 'Customers and Sales use different data sources'}
+                  </TooltipContent>
                 </Tooltip>
               ) : (
                 <Button onClick={() => navigate(`/portal/sales/new?customerId=${customer.id}`)}>
@@ -412,8 +416,8 @@ export default function CustomerDetailPage() {
                         Balance: <Money amount={s.balance_due} />
                       </p>
                     </div>
-                    {(actor.role !== 'sales' || s.sold_by === actor.id) &&
-                      (isSupabaseCustomers ? (
+                    {(actor.role !== 'sales' || isSupabaseCustomers || s.sold_by === actor.id) &&
+                      (appConfig.dataSources.customers !== appConfig.dataSources.sales ? (
                         <Tooltip delayDuration={120}>
                           <TooltipTrigger asChild>
                             <span tabIndex={0} className="inline-flex cursor-not-allowed">
@@ -593,8 +597,8 @@ export default function CustomerDetailPage() {
                       VIN: {w.bike_vin} · {formatDate(w.start_date)} to {formatDate(w.end_date)}
                     </p>
                   </div>
-                  {actor.role !== 'sales' &&
-                    (isSupabaseCustomers ? (
+                  {permissions.canManageWarranty(actor.role) &&
+                    (isSupabaseCustomers && !isReturnsSupabaseEnabled() ? (
                       <Tooltip delayDuration={120}>
                         <TooltipTrigger asChild>
                           <span tabIndex={0} className="inline-flex cursor-not-allowed">

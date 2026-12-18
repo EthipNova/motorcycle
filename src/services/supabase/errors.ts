@@ -1,3 +1,4 @@
+import { formatMoney } from '@/lib/format';
 import { ServiceError } from '@/services/mock/store';
 
 export interface SupabaseErrorMappingOptions {
@@ -19,6 +20,10 @@ export interface SupabaseErrorMappingOptions {
   foreignKeyMessage?: string;
   /** Fallback message if a 23514 rule message contains unsafe SQL/relation text. */
   validationFallback?: string;
+  /** Label prefix when formatting `balance=<minor>` rule details (defaults to 'Remaining balance'). */
+  balanceDetailLabel?: string;
+  /** Label prefix when formatting `paid=<minor>` rule details (defaults to 'Maximum refundable'). */
+  paidDetailLabel?: string;
 }
 
 /**
@@ -39,6 +44,7 @@ export function getPgErrorDetails(err: unknown): {
   status?: number;
   message: string;
   hint?: string;
+  detail?: string;
 } {
   if (err && typeof err === 'object') {
     const obj = err as Record<string, unknown>;
@@ -47,6 +53,7 @@ export function getPgErrorDetails(err: unknown): {
       status: typeof obj.status === 'number' ? obj.status : undefined,
       message: typeof obj.message === 'string' ? obj.message : '',
       hint: typeof obj.hint === 'string' && obj.hint.trim() ? obj.hint.trim() : undefined,
+      detail: typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined,
     };
   }
   return { message: typeof err === 'string' ? err : '' };
@@ -79,7 +86,7 @@ export function mapSupabaseError(
 ): ServiceError {
   if (err instanceof ServiceError) return err;
 
-  const { code, status, message, hint } = getPgErrorDetails(err);
+  const { code, status, message, hint, detail } = getPgErrorDetails(err);
   const normalizedHint = hint?.toLowerCase();
   const mappedHintField = normalizedHint
     ? options.hintFieldMap?.[normalizedHint] ?? normalizedHint
@@ -141,12 +148,23 @@ export function mapSupabaseError(
   }
 
   if (code === '23514') {
+    const baseMsg = sanitizeDbRuleMessage(
+      message,
+      options.validationFallback ??
+        `Validation failed. Check your ${options.recordLabel.toLowerCase()} details and try again.`,
+    );
+    const balanceMatch = detail?.match(/balance=(\d+)/i);
+    const paidMatch = detail?.match(/paid=(\d+)/i);
+    const balanceLabel = options.balanceDetailLabel ?? 'Remaining balance';
+    const paidLabel = options.paidDetailLabel ?? 'Maximum refundable';
+    const detailSuffix =
+      balanceMatch && Number.isFinite(Number(balanceMatch[1]))
+        ? ` ${balanceLabel}: ${formatMoney(Number(balanceMatch[1]))}.`
+        : paidMatch && Number.isFinite(Number(paidMatch[1]))
+          ? ` ${paidLabel}: ${formatMoney(Number(paidMatch[1]))}.`
+          : '';
     return new ServiceError(
-      sanitizeDbRuleMessage(
-        message,
-        options.validationFallback ??
-          `Validation failed. Check your ${options.recordLabel.toLowerCase()} details and try again.`,
-      ),
+      `${baseMsg}${detailSuffix}`,
       400,
       '23514',
       mappedHintField,

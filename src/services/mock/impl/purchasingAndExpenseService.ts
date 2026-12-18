@@ -75,11 +75,14 @@ function enrichPO(
         b.status !== 'Ordered' &&
         b.status !== 'In Transit',
     ).length;
+    const registeredForModel = linkedBikesRaw.filter((b) => b.model_id === l.model_id).length;
     return {
       ...l,
       model_name: model?.name ?? 'Unknown',
       brand: model?.brand ?? 'Unknown',
       received_units: receivedForModel,
+      registered_units: registeredForModel,
+      line_total: l.unit_cost * l.quantity,
     };
   });
 
@@ -89,6 +92,7 @@ function enrichPO(
   ).length;
   const totalAmount = calcPOTotal(po);
   const paidAmount = payments.reduce((sum, p) => sum + p.amount, 0);
+  const creator = db.users.find((u) => u.id === po.created_by);
 
   return {
     ...po,
@@ -98,13 +102,51 @@ function enrichPO(
     paid_amount: paidAmount,
     balance_owed: Math.max(0, totalAmount - paidAmount),
     total_units: totalUnits,
+    registered_units: linkedBikesRaw.length,
     received_units: receivedUnits,
+    order_date: po.ordered_at.slice(0, 10),
+    created_by_name: creator?.name ?? 'Staff',
     linked_bikes: linkedBikesRaw.map((b) => maskMotorcycleForRole(b, db, actor.role)),
     payments,
   };
 }
 
 export const mockPurchasingService: PurchasingService = {
+  async listSuppliersPaged(actor, params) {
+    const all = await this.listSuppliers(actor);
+    let filtered = all;
+    if (params?.status === 'active') filtered = filtered.filter((s) => s.is_active);
+    if (params?.status === 'deactivated') filtered = filtered.filter((s) => !s.is_active);
+    if (params?.search && params.search.trim()) {
+      const q = params.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.contact_person.toLowerCase().includes(q) ||
+          s.phone.toLowerCase().includes(q) ||
+          (s.email ?? '').toLowerCase().includes(q),
+      );
+    }
+    const dir = params?.sortDir === 'desc' ? -1 : 1;
+    const sortBy = params?.sortBy ?? 'name';
+    filtered.sort((a, b) => {
+      if (sortBy === 'po_count') return (a.po_count - b.po_count) * dir;
+      if (sortBy === 'total_ordered') return (a.total_ordered - b.total_ordered) * dir;
+      if (sortBy === 'balance_owed') return (a.balance_owed - b.balance_owed) * dir;
+      if (sortBy === 'is_active') return (Number(a.is_active) - Number(b.is_active)) * dir;
+      if (sortBy === 'created_at') return a.created_at.localeCompare(b.created_at) * dir;
+      return a.name.localeCompare(b.name) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    return {
+      items: filtered.slice(page * pageSize, (page + 1) * pageSize),
+      totalCount: filtered.length,
+      page,
+      pageSize,
+    };
+  },
+
   async listSuppliers(actor) {
     await simulateLatency(180, 320);
     assertPermission(
@@ -201,7 +243,6 @@ export const mockPurchasingService: PurchasingService = {
   async reactivateSupplier(actor, id, reason) {
     await simulateLatency(200, 320);
     assertPermission(permissions.canManageSuppliers(actor.role));
-    if (!reason.trim()) throw new ServiceError('Reactivation reason is required.', 400);
     const db = getDb();
     const supplier = db.suppliers.find((s) => s.id === id);
     if (!supplier) throw new ServiceError('Supplier not found.', 404);
@@ -212,10 +253,34 @@ export const mockPurchasingService: PurchasingService = {
       table: 'suppliers',
       record_id: supplier.id,
       old_value: { is_active: false },
-      new_value: { is_active: true, reason: reason.trim() },
+      new_value: { is_active: true, reason: reason?.trim() || null },
     });
     saveDb(db);
     return enrichSupplier(supplier, db);
+  },
+
+  async getPurchasingLookups(actor) {
+    await simulateLatency(120, 200);
+    assertPermission(
+      permissions.canEditPurchaseOrders(actor.role) ||
+        permissions.canRecordSupplierPayment(actor.role),
+    );
+    const db = getDb();
+    return {
+      suppliers: db.suppliers
+        .filter((s) => s.is_active)
+        .map((s) => ({ id: s.id, name: s.name }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      models: db.models
+        .filter((m) => m.is_active)
+        .map((m) => ({
+          id: m.id,
+          brand: m.brand,
+          name: m.name,
+          engine_cc: m.engine_cc,
+          default_price: m.default_price,
+        })),
+    };
   },
 
   async addSupplierAttachment(actor, id, attachment) {
@@ -232,6 +297,47 @@ export const mockPurchasingService: PurchasingService = {
     });
     saveDb(db);
     return enrichSupplier(supplier, db);
+  },
+
+  async listPOsPaged(actor, params) {
+    const all = await this.listPOs(actor);
+    let filtered = all;
+    if (params?.status) filtered = filtered.filter((p) => p.status === params.status);
+    if (params?.supplierId && params.supplierId !== 'all') {
+      filtered = filtered.filter((p) => p.supplier_id === params.supplierId);
+    }
+    if (params?.startDate || params?.endDate) {
+      filtered = filtered.filter((p) =>
+        isDateInPeriod(p.ordered_at, { startDate: params.startDate, endDate: params.endDate }),
+      );
+    }
+    if (params?.search && params.search.trim()) {
+      const q = params.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (p) =>
+          p.po_number.toLowerCase().includes(q) ||
+          p.supplier_name.toLowerCase().includes(q),
+      );
+    }
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'order_date';
+    filtered.sort((a, b) => {
+      if (sortBy === 'po_number') return a.po_number.localeCompare(b.po_number) * dir;
+      if (sortBy === 'supplier_name') return a.supplier_name.localeCompare(b.supplier_name) * dir;
+      if (sortBy === 'status') return a.status.localeCompare(b.status) * dir;
+      if (sortBy === 'total') return (a.total_amount - b.total_amount) * dir;
+      if (sortBy === 'paid') return (a.paid_amount - b.paid_amount) * dir;
+      if (sortBy === 'balance') return (a.balance_owed - b.balance_owed) * dir;
+      return a.ordered_at.localeCompare(b.ordered_at) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    return {
+      items: filtered.slice(page * pageSize, (page + 1) * pageSize),
+      totalCount: filtered.length,
+      page,
+      pageSize,
+    };
   },
 
   async listPOs(actor) {
@@ -280,7 +386,7 @@ export const mockPurchasingService: PurchasingService = {
         quantity: l.quantity,
         unit_cost: l.unit_cost,
       })),
-      ordered_at: nowIso,
+      ordered_at: input.order_date ? `${input.order_date}T09:00:00.000Z` : nowIso,
       expected_at: input.expected_at || undefined,
       notes: input.notes?.trim() || undefined,
       attachments: [],
@@ -329,6 +435,64 @@ export const mockPurchasingService: PurchasingService = {
       old_value: null,
       new_value: { po_number: po.po_number, total: calcPOTotal(po) },
     });
+    saveDb(db);
+    return enrichPO(po, db, actor);
+  },
+
+  async updatePO(actor, id, patch) {
+    await simulateLatency(200, 340);
+    assertPermission(permissions.canEditPurchaseOrders(actor.role));
+    const db = getDb();
+    const po = db.purchase_orders.find((p) => p.id === id);
+    if (!po) throw new ServiceError('Purchase order not found.', 404);
+    if (po.status === 'Cancelled') {
+      throw new ServiceError('Cancelled purchase orders cannot be updated.', 400);
+    }
+    if (patch.notes !== undefined) {
+      po.notes = patch.notes.trim() || undefined;
+    }
+    if (po.status !== 'Received') {
+      if (patch.supplier_id !== undefined) po.supplier_id = patch.supplier_id;
+      if (patch.order_date !== undefined) po.ordered_at = `${patch.order_date}T09:00:00.000Z`;
+      if (patch.lines) {
+        for (const incoming of patch.lines) {
+          const existing = po.lines.find((l) => l.model_id === incoming.model_id);
+          if (existing) {
+            existing.quantity = incoming.quantity;
+            existing.unit_cost = incoming.unit_cost;
+          } else {
+            po.lines.push({
+              id: `pol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              model_id: incoming.model_id,
+              quantity: incoming.quantity,
+              unit_cost: incoming.unit_cost,
+            });
+          }
+        }
+      }
+      recalculatePOStatus(db, po.id);
+    }
+    saveDb(db);
+    return enrichPO(po, db, actor);
+  },
+
+  async markPOInTransit(actor, id) {
+    await simulateLatency(200, 340);
+    assertPermission(permissions.canEditPurchaseOrders(actor.role));
+    const db = getDb();
+    const po = db.purchase_orders.find((p) => p.id === id);
+    if (!po) throw new ServiceError('Purchase order not found.', 404);
+    if (po.status !== 'Ordered') {
+      throw new ServiceError('Only Ordered purchase orders can be marked In Transit.', 400);
+    }
+    for (const bike of db.motorcycles) {
+      if (bike.po_id === po.id && bike.status === 'Ordered') {
+        bike.status = 'In Transit';
+        bike.location = 'In Transit';
+        recordBikeEvent(db, actor, bike.id, 'Ordered', 'In Transit', `Marked In Transit via ${po.po_number}`);
+      }
+    }
+    po.status = 'In Transit';
     saveDb(db);
     return enrichPO(po, db, actor);
   },
@@ -413,6 +577,57 @@ export const mockPurchasingService: PurchasingService = {
     return enrichSupplierPayment(sp, db);
   },
 
+  async listReceivingQueuePaged(actor, params) {
+    const all = await this.listReceivingQueue(actor);
+    let filtered = all;
+    if (params?.status) filtered = filtered.filter((b) => b.status === params.status);
+    if (params?.supplierId && params.supplierId !== 'all') {
+      filtered = filtered.filter((b) => b.supplier_id === params.supplierId);
+    }
+    if (params?.search && params.search.trim()) {
+      const q = params.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (b) =>
+          b.vin.toLowerCase().includes(q) ||
+          b.engine_no.toLowerCase().includes(q) ||
+          (b.po_number ?? '').toLowerCase().includes(q),
+      );
+    }
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    filtered.sort((a, b) => {
+      if (sortBy === 'vin') return a.vin.localeCompare(b.vin) * dir;
+      if (sortBy === 'model_name') return a.model_name.localeCompare(b.model_name) * dir;
+      if (sortBy === 'supplier_name') {
+        return (a.supplier_name ?? '').localeCompare(b.supplier_name ?? '') * dir;
+      }
+      if (sortBy === 'po_number') return (a.po_number ?? '').localeCompare(b.po_number ?? '') * dir;
+      if (sortBy === 'status') return a.status.localeCompare(b.status) * dir;
+      return a.created_at.localeCompare(b.created_at) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    return {
+      items: filtered.slice(page * pageSize, (page + 1) * pageSize),
+      totalCount: filtered.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async getReceivingFilterOptions(actor) {
+    const all = await this.listReceivingQueue(actor);
+    const seen = new Map<string, { id: string; name: string }>();
+    for (const item of all) {
+      if (item.supplier_id && item.supplier_name && !seen.has(item.supplier_id)) {
+        seen.set(item.supplier_id, { id: item.supplier_id, name: item.supplier_name });
+      }
+    }
+    return {
+      suppliers: Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  },
+
   async listReceivingQueue(actor) {
     await simulateLatency(180, 320);
     assertPermission(permissions.canReceiveBikes(actor.role));
@@ -446,6 +661,7 @@ export const mockPurchasingService: PurchasingService = {
           condition_note: b.condition_note,
           po_id: b.po_id,
           po_number: po?.po_number,
+          supplier_id: sup?.id ?? b.supplier_id,
           supplier_name: sup?.name,
           created_at: b.created_at,
         };
@@ -517,9 +733,9 @@ export const mockPurchasingService: PurchasingService = {
     bike.vin = input.vin.trim().toUpperCase();
     bike.engine_no = input.engine_no.trim().toUpperCase();
     bike.location = input.location.trim();
-    bike.condition_note = input.condition_note.trim();
+    bike.condition_note = input.condition_note?.trim() || undefined;
     bike.status = 'In Stock';
-    bike.arrived_on = new Date().toISOString().slice(0, 10);
+    bike.arrived_on = input.arrived_on?.trim() || new Date().toISOString().slice(0, 10);
     if (permissions.canToggleWebsite(actor.role) && input.show_on_website !== undefined) {
       bike.show_on_website = input.show_on_website;
     }

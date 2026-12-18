@@ -9,6 +9,7 @@ import type {
   CustomerListResultDTO,
   CustomerSortField,
   DashboardSummaryDTO,
+  DiscountApprovalStatus,
   ExpenseCategory,
   ExpenseEnrichedDTO,
   InstallmentInterval,
@@ -30,25 +31,46 @@ import type {
   MotorcycleDTO,
   MotorcycleStatus,
   PaymentEnrichedDTO,
+  PaymentListResultDTO,
   PaymentMethod,
+  PaymentSortField,
+  PaymentSummaryDTO,
+  POStatus,
   PublicMotorcycleDTO,
   PublicWarrantyCheckDTO,
   PurchaseOrderEnrichedDTO,
+  PurchaseOrderListResultDTO,
+  PurchaseOrderSortField,
+  PurchasingLookupsDTO,
   ReceivingBikeDTO,
+  ReceivingListResultDTO,
+  ReceivingSortField,
   ReportDataDTO,
   ReturnApprovalEffects,
   ReturnDTO,
   ReturnFullDTO,
+  ReturnListResultDTO,
+  ReturnSortField,
+  ReturnStatus,
   SafeUser,
   SaleDTO,
+  SaleEligibleBikeDTO,
+  SaleListResultDTO,
   SalePlanType,
+  SaleRepOptionDTO,
+  SaleSortField,
   SaleStatus,
   Supplier,
   SupplierListDTO,
+  SupplierListResultDTO,
   SupplierPaymentEnrichedDTO,
+  SupplierSortField,
   UserRole,
   WarrantyClaimStatus,
   WarrantyEnrichedDTO,
+  WarrantyListResultDTO,
+  WarrantySortField,
+  WarrantyStatus,
 } from '@/types';
 
 export interface AuthSessionRestoreResult {
@@ -300,8 +322,27 @@ export interface SalesService {
       endDate?: string;
       search?: string;
       onlyMine?: boolean;
+      discountApproval?: DiscountApprovalStatus;
     },
   ): Promise<SaleDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      status?: SaleStatus;
+      soldBy?: string;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      onlyMine?: boolean;
+      discountApproval?: DiscountApprovalStatus;
+      sortBy?: SaleSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<SaleListResultDTO>;
+  listSalesReps(actor: SafeUser): Promise<SaleRepOptionDTO[]>;
+  getEligibleBikes(actor: SafeUser): Promise<SaleEligibleBikeDTO[]>;
   getById(actor: SafeUser, id: string): Promise<SaleDTO | null>;
   create(
     actor: SafeUser,
@@ -310,7 +351,7 @@ export interface SalesService {
       motorcycle_id: string;
       discount: number;
       discount_reason?: string;
-      plan_type: SalePlanType;
+      plan_type?: SalePlanType;
       installment_config?: {
         installment_count: number;
         interval: InstallmentInterval;
@@ -321,6 +362,7 @@ export interface SalesService {
         amount: number;
         method: PaymentMethod;
         reference_no?: string;
+        paid_at?: string;
         note?: string;
       };
       exchange_return_id?: string;
@@ -330,7 +372,7 @@ export interface SalesService {
     initial_receipt?: PaymentEnrichedDTO;
     warranty?: WarrantyEnrichedDTO;
   }>;
-  approveDiscount(actor: SafeUser, saleId: string): Promise<SaleDTO>;
+  approveDiscount(actor: SafeUser, saleId: string, note?: string): Promise<SaleDTO>;
   rejectDiscount(actor: SafeUser, saleId: string, reason: string): Promise<SaleDTO>;
   cancelSale(
     actor: SafeUser,
@@ -351,6 +393,24 @@ export interface PaymentService {
       saleId?: string;
     },
   ): Promise<PaymentEnrichedDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      method?: PaymentMethod;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      saleId?: string;
+      sortBy?: PaymentSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<PaymentListResultDTO>;
+  getSummary(
+    actor: SafeUser,
+    period?: { startDate?: string; endDate?: string },
+  ): Promise<PaymentSummaryDTO>;
   recordPayment(
     actor: SafeUser,
     input: {
@@ -360,6 +420,10 @@ export interface PaymentService {
       reference_no?: string;
       paid_at?: string;
       note?: string;
+      plan_type?: SalePlanType;
+      installment_count?: number;
+      interval?: InstallmentInterval;
+      first_due_date?: string;
     },
   ): Promise<{
     payment: PaymentEnrichedDTO;
@@ -370,38 +434,71 @@ export interface PaymentService {
 
 export interface ReturnService {
   list(actor: SafeUser): Promise<ReturnDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      status?: ReturnStatus;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      saleId?: string;
+      sortBy?: ReturnSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<ReturnListResultDTO>;
+  findEligibleSales(actor: SafeUser, search?: string): Promise<SaleDTO[]>;
   getById(actor: SafeUser, id: string): Promise<ReturnDTO | null>;
+  getRefundPayment(actor: SafeUser, returnId: string): Promise<PaymentEnrichedDTO | null>;
   requestReturn(
     actor: SafeUser,
     input: {
       sale_id: string;
       reason: string;
-      condition: string;
+      condition?: string;
       refund_amount: number;
-      refund_method: PaymentMethod;
+      refund_method?: PaymentMethod;
       is_exchange: boolean;
     },
   ): Promise<ReturnFullDTO>;
-  approveReturn(actor: SafeUser, returnId: string): Promise<ReturnApprovalEffects>;
+  approveReturn(
+    actor: SafeUser,
+    returnId: string,
+    options?: { note?: string; refund_reference_no?: string },
+  ): Promise<ReturnApprovalEffects>;
   rejectReturn(actor: SafeUser, returnId: string, reason: string): Promise<ReturnFullDTO>;
   completeInspection(
     actor: SafeUser,
     returnId: string,
     outcome: 'In Stock' | 'Workshop',
-    note: string,
+    note?: string,
   ): Promise<ReturnDTO>;
+  linkExchangeSale(actor: SafeUser, returnId: string, saleId: string): Promise<ReturnFullDTO>;
 }
 
 export interface WarrantyService {
   list(actor: SafeUser, search?: string): Promise<WarrantyEnrichedDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      status?: WarrantyStatus;
+      search?: string;
+      sortBy?: WarrantySortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<WarrantyListResultDTO>;
   getById(actor: SafeUser, id: string): Promise<WarrantyEnrichedDTO | null>;
+  getBySaleId(actor: SafeUser, saleId: string): Promise<WarrantyEnrichedDTO | null>;
   addClaim(
     actor: SafeUser,
     warrantyId: string,
     input: {
-      date: string;
+      date?: string;
       issue: string;
-      status: WarrantyClaimStatus;
+      status?: WarrantyClaimStatus;
       resolution_note?: string;
     },
   ): Promise<WarrantyEnrichedDTO>;
@@ -415,6 +512,17 @@ export interface WarrantyService {
 
 export interface PurchasingService {
   listSuppliers(actor: SafeUser): Promise<SupplierListDTO[]>;
+  listSuppliersPaged(
+    actor: SafeUser,
+    params?: {
+      search?: string;
+      status?: 'all' | 'active' | 'deactivated';
+      sortBy?: SupplierSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<SupplierListResultDTO>;
   getSupplierById(
     actor: SafeUser,
     id: string,
@@ -433,18 +541,34 @@ export interface PurchasingService {
     patch: Partial<Omit<Supplier, 'id' | 'created_at' | 'attachments'>>,
   ): Promise<SupplierListDTO>;
   deactivateSupplier(actor: SafeUser, id: string, reason: string): Promise<SupplierListDTO>;
-  reactivateSupplier(actor: SafeUser, id: string, reason: string): Promise<SupplierListDTO>;
+  reactivateSupplier(actor: SafeUser, id: string, reason?: string): Promise<SupplierListDTO>;
   addSupplierAttachment(
     actor: SafeUser,
     id: string,
     attachment: Omit<Attachment, 'id' | 'uploaded_by' | 'uploaded_at'>,
   ): Promise<SupplierListDTO>;
+  getPurchasingLookups(actor: SafeUser): Promise<PurchasingLookupsDTO>;
   listPOs(actor: SafeUser): Promise<PurchaseOrderEnrichedDTO[]>;
+  listPOsPaged(
+    actor: SafeUser,
+    params?: {
+      status?: POStatus;
+      supplierId?: string;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      sortBy?: PurchaseOrderSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<PurchaseOrderListResultDTO>;
   getPOById(actor: SafeUser, id: string): Promise<PurchaseOrderEnrichedDTO | null>;
   createPO(
     actor: SafeUser,
     input: {
       supplier_id: string;
+      order_date?: string;
       expected_at?: string;
       notes?: string;
       lines: {
@@ -457,6 +581,21 @@ export interface PurchasingService {
       }[];
     },
   ): Promise<PurchaseOrderEnrichedDTO>;
+  updatePO(
+    actor: SafeUser,
+    id: string,
+    patch: {
+      supplier_id?: string;
+      order_date?: string;
+      notes?: string;
+      lines?: {
+        model_id: string;
+        quantity: number;
+        unit_cost: number;
+      }[];
+    },
+  ): Promise<PurchaseOrderEnrichedDTO>;
+  markPOInTransit(actor: SafeUser, id: string): Promise<PurchaseOrderEnrichedDTO>;
   cancelPO(actor: SafeUser, id: string, reason: string): Promise<PurchaseOrderEnrichedDTO>;
   addPOAttachment(
     actor: SafeUser,
@@ -476,6 +615,19 @@ export interface PurchasingService {
     },
   ): Promise<SupplierPaymentEnrichedDTO>;
   listReceivingQueue(actor: SafeUser): Promise<ReceivingBikeDTO[]>;
+  listReceivingQueuePaged(
+    actor: SafeUser,
+    params?: {
+      status?: 'Ordered' | 'In Transit';
+      supplierId?: string;
+      search?: string;
+      sortBy?: ReceivingSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<ReceivingListResultDTO>;
+  getReceivingFilterOptions(actor: SafeUser): Promise<{ suppliers: { id: string; name: string }[] }>;
   markBikeInTransit(actor: SafeUser, bikeId: string, note?: string): Promise<ReceivingBikeDTO>;
   receiveBike(
     actor: SafeUser,
@@ -484,7 +636,8 @@ export interface PurchasingService {
       vin: string;
       engine_no: string;
       location: string;
-      condition_note: string;
+      condition_note?: string;
+      arrived_on?: string;
       show_on_website?: boolean;
       photos?: string[];
     },

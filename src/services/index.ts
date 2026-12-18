@@ -1,10 +1,14 @@
-import { appConfig } from '@/config/app';
+import {
+  appConfig,
+  isPurchasingSupabaseEnabled,
+  isReturnsSupabaseEnabled,
+} from '@/config/app';
 import type { SafeUser } from '@/types';
 import type { AuthService, OrnixServices } from './api';
 
 const useMock = import.meta.env.VITE_USE_MOCK !== 'false';
 
-// Authentication uses real Supabase Auth; Inventory, Models, Leads, and Customers switch per appConfig.dataSources;
+// Authentication uses real Supabase Auth; Inventory, Models, Leads, Customers, and Sales/Payments/Discount Approvals switch per appConfig.dataSources;
 // remaining business modules stay on mock services until migrated.
 let authPromise: Promise<AuthService> | null = null;
 const loadAuth = () => {
@@ -22,6 +26,16 @@ const loadSupabaseLeads = () =>
   import('./supabase/leadsService').then((m) => m.supabaseLeadsService);
 const loadSupabaseCustomers = () =>
   import('./supabase/customersService').then((m) => m.supabaseCustomersService);
+const loadSupabaseSales = () =>
+  import('./supabase/salesService').then((m) => m.supabaseSalesService);
+const loadSupabasePayments = () =>
+  import('./supabase/salesService').then((m) => m.supabasePaymentService);
+const loadSupabaseReturns = () =>
+  import('./supabase/returnsAndWarrantyService').then((m) => m.supabaseReturnService);
+const loadSupabaseWarranties = () =>
+  import('./supabase/returnsAndWarrantyService').then((m) => m.supabaseWarrantyService);
+const loadSupabasePurchasing = () =>
+  import('./supabase/purchasingService').then((m) => m.supabasePurchasingService);
 const loadActorBridge = () =>
   import('./mock/actorBridge').then((m) => m.bridgeActorForMock);
 const loadPublic = () => import('./mock/impl/publicService').then((m) => m.mockPublicService);
@@ -36,6 +50,7 @@ const isSupabaseInventory = () => appConfig.dataSources.inventory === 'supabase'
 const isSupabaseModels = () => appConfig.dataSources.models === 'supabase';
 const isSupabaseLeads = () => appConfig.dataSources.leads === 'supabase';
 const isSupabaseCustomers = () => appConfig.dataSources.customers === 'supabase';
+const isSupabaseSales = () => appConfig.dataSources.sales === 'supabase';
 
 async function withBridgedActor<TMod, TResult>(
   actor: SafeUser,
@@ -243,48 +258,234 @@ const hybridServices: OrnixServices = {
           ),
   },
   sales: {
-    list: (actor, filters) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.list(a, filters)),
-    getById: (actor, id) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.getById(a, id)),
-    create: (actor, input) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.create(a, input)),
-    approveDiscount: (actor, saleId) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.approveDiscount(a, saleId)),
-    rejectDiscount: (actor, saleId, reason) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.rejectDiscount(a, saleId, reason)),
-    cancelSale: (actor, saleId, reason, refundMethod) => withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.cancelSale(a, saleId, reason, refundMethod)),
+    list: (actor, filters) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.list(actor, filters))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.list(a, filters)),
+    listPaged: (actor, params) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.listPaged(a, params)),
+    listSalesReps: (actor) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.listSalesReps(actor))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.listSalesReps(a)),
+    getEligibleBikes: (actor) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.getEligibleBikes(actor))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.getEligibleBikes(a)),
+    getById: (actor, id) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.getById(a, id)),
+    create: (actor, input) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.create(a, input)),
+    approveDiscount: (actor, saleId, note) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.approveDiscount(actor, saleId, note))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockSalesService.approveDiscount(a, saleId, note),
+          ),
+    rejectDiscount: (actor, saleId, reason) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.rejectDiscount(actor, saleId, reason))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockSalesService.rejectDiscount(a, saleId, reason),
+          ),
+    cancelSale: (actor, saleId, reason, refundMethod) =>
+      isSupabaseSales()
+        ? loadSupabaseSales().then((s) => s.cancelSale(actor, saleId, reason, refundMethod))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockSalesService.cancelSale(a, saleId, reason, refundMethod),
+          ),
   },
   payments: {
-    list: (actor, filters) => withBridgedActor(actor, loadSales, (a, m) => m.mockPaymentService.list(a, filters)),
-    recordPayment: (actor, input) => withBridgedActor(actor, loadSales, (a, m) => m.mockPaymentService.recordPayment(a, input)),
+    list: (actor, filters) =>
+      isSupabaseSales()
+        ? loadSupabasePayments().then((s) => s.list(actor, filters))
+        : withBridgedActor(actor, loadSales, (a, m) => m.mockPaymentService.list(a, filters)),
+    listPaged: (actor, params) =>
+      isSupabaseSales()
+        ? loadSupabasePayments().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockPaymentService.listPaged(a, params),
+          ),
+    getSummary: (actor, period) =>
+      isSupabaseSales()
+        ? loadSupabasePayments().then((s) => s.getSummary(actor, period))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockPaymentService.getSummary(a, period),
+          ),
+    recordPayment: (actor, input) =>
+      isSupabaseSales()
+        ? loadSupabasePayments().then((s) => s.recordPayment(actor, input))
+        : withBridgedActor(actor, loadSales, (a, m) =>
+            m.mockPaymentService.recordPayment(a, input),
+          ),
   },
   returns: {
-    list: (actor) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.list(a)),
-    getById: (actor, id) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.getById(a, id)),
-    requestReturn: (actor, input) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.requestReturn(a, input)),
-    approveReturn: (actor, returnId) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.approveReturn(a, returnId)),
-    rejectReturn: (actor, returnId, reason) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.rejectReturn(a, returnId, reason)),
-    completeInspection: (actor, returnId, outcome, note) => withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.completeInspection(a, returnId, outcome, note)),
+    list: (actor) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.list(actor))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.list(a)),
+    listPaged: (actor, params) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.listPaged(a, params)),
+    findEligibleSales: (actor, search) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.findEligibleSales(actor, search))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.findEligibleSales(a, search)),
+    getById: (actor, id) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.getById(a, id)),
+    getRefundPayment: (actor, returnId) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.getRefundPayment(actor, returnId))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.getRefundPayment(a, returnId)),
+    requestReturn: (actor, input) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.requestReturn(actor, input))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.requestReturn(a, input)),
+    approveReturn: (actor, returnId, options) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.approveReturn(actor, returnId, options))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.approveReturn(a, returnId, options)),
+    rejectReturn: (actor, returnId, reason) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.rejectReturn(actor, returnId, reason))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.rejectReturn(a, returnId, reason)),
+    completeInspection: (actor, returnId, outcome, note) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.completeInspection(actor, returnId, outcome, note))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.completeInspection(a, returnId, outcome, note)),
+    linkExchangeSale: (actor, returnId, saleId) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseReturns().then((s) => s.linkExchangeSale(actor, returnId, saleId))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockReturnService.linkExchangeSale(a, returnId, saleId)),
   },
   warranties: {
-    list: (actor, search) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.list(a, search)),
-    getById: (actor, id) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.getById(a, id)),
-    addClaim: (actor, warrantyId, input) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.addClaim(a, warrantyId, input)),
-    updateClaim: (actor, warrantyId, claimId, patch) => withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.updateClaim(a, warrantyId, claimId, patch)),
+    list: (actor, search) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.list(actor, search))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.list(a, search)),
+    listPaged: (actor, params) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.listPaged(a, params)),
+    getById: (actor, id) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.getById(actor, id))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.getById(a, id)),
+    getBySaleId: (actor, saleId) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.getBySaleId(actor, saleId))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.getBySaleId(a, saleId)),
+    addClaim: (actor, warrantyId, input) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.addClaim(actor, warrantyId, input))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.addClaim(a, warrantyId, input)),
+    updateClaim: (actor, warrantyId, claimId, patch) =>
+      isReturnsSupabaseEnabled()
+        ? loadSupabaseWarranties().then((s) => s.updateClaim(actor, warrantyId, claimId, patch))
+        : withBridgedActor(actor, loadRet, (a, m) => m.mockWarrantyService.updateClaim(a, warrantyId, claimId, patch)),
   },
   purchasing: {
-    listSuppliers: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listSuppliers(a)),
-    getSupplierById: (actor, id) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getSupplierById(a, id)),
-    createSupplier: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createSupplier(a, input)),
-    updateSupplier: (actor, id, patch) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.updateSupplier(a, id, patch)),
-    deactivateSupplier: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.deactivateSupplier(a, id, reason)),
-    reactivateSupplier: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.reactivateSupplier(a, id, reason)),
-    addSupplierAttachment: (actor, id, attachment) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addSupplierAttachment(a, id, attachment)),
-    listPOs: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listPOs(a)),
-    getPOById: (actor, id) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getPOById(a, id)),
-    createPO: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createPO(a, input)),
-    cancelPO: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.cancelPO(a, id, reason)),
-    addPOAttachment: (actor, poId, attachment) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addPOAttachment(a, poId, attachment)),
-    recordSupplierPayment: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.recordSupplierPayment(a, input)),
-    listReceivingQueue: (actor) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listReceivingQueue(a)),
-    markBikeInTransit: (actor, bikeId, note) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.markBikeInTransit(a, bikeId, note)),
-    receiveBike: (actor, bikeId, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.receiveBike(a, bikeId, input)),
+    listSuppliers: (actor) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listSuppliers(actor))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listSuppliers(a)),
+    listSuppliersPaged: (actor, params) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listSuppliersPaged(actor, params))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listSuppliersPaged(a, params)),
+    getSupplierById: (actor, id) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.getSupplierById(actor, id))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getSupplierById(a, id)),
+    createSupplier: (actor, input) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.createSupplier(actor, input))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createSupplier(a, input)),
+    updateSupplier: (actor, id, patch) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.updateSupplier(actor, id, patch))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.updateSupplier(a, id, patch)),
+    deactivateSupplier: (actor, id, reason) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.deactivateSupplier(actor, id, reason))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.deactivateSupplier(a, id, reason)),
+    reactivateSupplier: (actor, id, reason) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.reactivateSupplier(actor, id, reason))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.reactivateSupplier(a, id, reason)),
+    addSupplierAttachment: (actor, id, attachment) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.addSupplierAttachment(actor, id, attachment))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addSupplierAttachment(a, id, attachment)),
+    getPurchasingLookups: (actor) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.getPurchasingLookups(actor))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getPurchasingLookups(a)),
+    listPOs: (actor) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listPOs(actor))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listPOs(a)),
+    listPOsPaged: (actor, params) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listPOsPaged(actor, params))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listPOsPaged(a, params)),
+    getPOById: (actor, id) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.getPOById(actor, id))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getPOById(a, id)),
+    createPO: (actor, input) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.createPO(actor, input))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.createPO(a, input)),
+    updatePO: (actor, id, patch) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.updatePO(actor, id, patch))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.updatePO(a, id, patch)),
+    markPOInTransit: (actor, id) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.markPOInTransit(actor, id))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.markPOInTransit(a, id)),
+    cancelPO: (actor, id, reason) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.cancelPO(actor, id, reason))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.cancelPO(a, id, reason)),
+    addPOAttachment: (actor, poId, attachment) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.addPOAttachment(actor, poId, attachment))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.addPOAttachment(a, poId, attachment)),
+    recordSupplierPayment: (actor, input) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.recordSupplierPayment(actor, input))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.recordSupplierPayment(a, input)),
+    listReceivingQueue: (actor) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listReceivingQueue(actor))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listReceivingQueue(a)),
+    listReceivingQueuePaged: (actor, params) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.listReceivingQueuePaged(actor, params))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.listReceivingQueuePaged(a, params)),
+    getReceivingFilterOptions: (actor) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.getReceivingFilterOptions(actor))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.getReceivingFilterOptions(a)),
+    markBikeInTransit: (actor, bikeId, note) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.markBikeInTransit(actor, bikeId, note))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.markBikeInTransit(a, bikeId, note)),
+    receiveBike: (actor, bikeId, input) =>
+      isPurchasingSupabaseEnabled()
+        ? loadSupabasePurchasing().then((s) => s.receiveBike(actor, bikeId, input))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.receiveBike(a, bikeId, input)),
   },
   expenses: {
     list: (actor, filters) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.list(a, filters)),
@@ -316,7 +517,7 @@ export function listMockMotorcyclesForSales(actor: SafeUser) {
   return withBridgedActor(actor, loadInv, (a, m) => m.mockMotorcycleService.list(a));
 }
 
-/** Mock-only model list for mock-backed modules (Purchasing, Reports). */
+/** Mock-only model list for mock-backed modules (Reports). */
 export function listMockModelsForMockModules(actor: SafeUser) {
   return withBridgedActor(actor, loadInv, (a, m) => m.mockModelService.list(a));
 }
@@ -331,4 +532,12 @@ export function createMockCustomerForSales(
   input: Parameters<OrnixServices['customers']['create']>[1],
 ) {
   return withBridgedActor(actor, loadCrm, (a, m) => m.mockCustomerService.create(a, input));
+}
+
+/** Mock-only sales list for mock-backed Returns module so real Supabase sale IDs never enter mock Returns. */
+export function listMockSalesForReturns(
+  actor: SafeUser,
+  filters?: Parameters<OrnixServices['sales']['list']>[1],
+) {
+  return withBridgedActor(actor, loadSales, (a, m) => m.mockSalesService.list(a, filters));
 }

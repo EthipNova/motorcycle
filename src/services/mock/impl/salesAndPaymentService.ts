@@ -1,8 +1,10 @@
 import { differenceInDays, parseISO, startOfDay } from 'date-fns';
 import { permissions } from '@/config/permissions';
 import {
+  calcCashCollected,
   calcCustomerOwes,
   calcSaleNetPayments,
+  countOverdueInstallments,
   generateInstallmentSchedule,
   isDateInPeriod,
 } from '@/lib/finance';
@@ -100,6 +102,10 @@ export const mockSalesService: SalesService = {
       );
     }
 
+    if (filters?.discountApproval) {
+      list = list.filter((s) => s.discount_approval_status === filters.discountApproval);
+    }
+
     let enriched = list
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
       .map((s) => maskSaleForRole(s, db, actor.role));
@@ -121,6 +127,65 @@ export const mockSalesService: SalesService = {
     }
 
     return enriched;
+  },
+
+  async listPaged(actor, params) {
+    const items = await this.list(actor, params);
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'created_at';
+    const sorted = items.slice().sort((a, b) => {
+      if (sortBy === 'sale_no') return a.sale_no.localeCompare(b.sale_no) * dir;
+      if (sortBy === 'customer_name') return a.customer_name.localeCompare(b.customer_name) * dir;
+      if (sortBy === 'final_price') return (a.final_price - b.final_price) * dir;
+      if (sortBy === 'paid_amount') return (a.paid_amount - b.paid_amount) * dir;
+      if (sortBy === 'balance_due') return (a.balance_due - b.balance_due) * dir;
+      if (sortBy === 'status') return a.status.localeCompare(b.status) * dir;
+      return (new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    return {
+      items: sorted.slice(start, start + pageSize),
+      totalCount: sorted.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async listSalesReps(_actor) {
+    await simulateLatency(80, 140);
+    const db = getDb();
+    return db.users
+      .filter((u) => u.role === 'sales' || u.role === 'manager' || u.role === 'owner')
+      .map((u) => ({ id: u.id, name: u.name }));
+  },
+
+  async getEligibleBikes(_actor) {
+    await simulateLatency(120, 220);
+    const db = getDb();
+    return db.motorcycles
+      .filter((b) => b.status === 'In Stock' || b.status === 'Reserved')
+      .map((b) => {
+        const model = db.models.find((m) => m.id === b.model_id);
+        const openSale = db.sales.find(
+          (s) => s.motorcycle_id === b.id && (s.status === 'Reserved' || s.status === 'Active'),
+        );
+        return {
+          id: b.id,
+          vin: b.vin,
+          brand: model?.brand ?? '',
+          model_name: model?.name ?? '',
+          engine_cc: model?.engine_cc ?? 0,
+          color: b.color,
+          year: b.year,
+          list_price: b.list_price,
+          status: b.status,
+          open_sale_id: openSale?.id,
+          reserved_for_customer_id: openSale?.customer_id,
+          is_available: b.status === 'In Stock' && !openSale,
+        };
+      });
   },
 
   async getById(actor, id) {
@@ -181,8 +246,9 @@ export const mockSalesService: SalesService = {
 
     const finalPrice = listPrice - discount;
 
+    const effectivePlan = input.plan_type ?? 'deposit';
     let installmentPlan: InstallmentPlan | undefined;
-    if (input.plan_type === 'installments') {
+    if (effectivePlan === 'installments') {
       if (!input.installment_config) {
         throw new ServiceError('Installment configuration is required.', 400);
       }
@@ -204,10 +270,10 @@ export const mockSalesService: SalesService = {
     // Validate initial payment when discount is NOT pending
     if (discountApprovalStatus !== 'Pending' && input.initial_payment) {
       const amt = input.initial_payment.amount;
-      if (input.plan_type === 'full' && amt !== finalPrice) {
+      if (effectivePlan === 'full' && amt !== finalPrice) {
         throw new ServiceError('Full payment plan requires paying the exact final price.', 400);
       }
-      if (input.plan_type === 'deposit' && (amt <= 0 || amt >= finalPrice)) {
+      if (effectivePlan === 'deposit' && (amt <= 0 || amt >= finalPrice)) {
         throw new ServiceError('Deposit must be greater than 0 and less than final price.', 400);
       }
       if (amt > 0) {
@@ -230,9 +296,9 @@ export const mockSalesService: SalesService = {
       discount_approved_by: discountApprovalStatus === 'Approved' ? actor.id : undefined,
       final_price: finalPrice,
       bike_cost_at_sale: bike.cost, // Cost snapshot preserved permanently
-      plan_type: input.plan_type,
+      plan_type: effectivePlan,
       installment_plan: installmentPlan,
-      status: input.plan_type === 'installments' ? 'Active' : 'Reserved',
+      status: effectivePlan === 'installments' ? 'Active' : 'Reserved',
       exchange_return_id: input.exchange_return_id || undefined,
       created_at: nowIso,
     };
@@ -461,6 +527,48 @@ export const mockPaymentService: PaymentService = {
       );
     }
     return enriched;
+  },
+
+  async listPaged(actor, params) {
+    const items = await this.list(actor, params);
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    const sortBy = params?.sortBy ?? 'paid_at';
+    const sorted = items.slice().sort((a, b) => {
+      if (sortBy === 'receipt_no') return a.receipt_no.localeCompare(b.receipt_no) * dir;
+      if (sortBy === 'sale_no') return a.sale_no.localeCompare(b.sale_no) * dir;
+      if (sortBy === 'customer_name') return a.customer_name.localeCompare(b.customer_name) * dir;
+      if (sortBy === 'amount') return (a.amount - b.amount) * dir;
+      if (sortBy === 'method') return a.method.localeCompare(b.method) * dir;
+      return (new Date(a.paid_at).getTime() - new Date(b.paid_at).getTime()) * dir;
+    });
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    return {
+      items: sorted.slice(start, start + pageSize),
+      totalCount: sorted.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async getSummary(actor, period) {
+    await simulateLatency(120, 200);
+    assertPermission(
+      permissions.canRecordPayment(actor.role),
+      'You do not have permission to view payment summary.',
+    );
+    const db = getDb();
+    const payments = period?.startDate || period?.endDate
+      ? db.payments.filter((p) => isDateInPeriod(p.paid_at, period))
+      : db.payments;
+    return {
+      cash_collected: calcCashCollected(payments),
+      outstanding_balances: db.sales
+        .filter((s) => s.status !== 'Cancelled')
+        .reduce((sum, s) => sum + calcCustomerOwes(s, db.payments, db.returns), 0),
+      overdue_installments: countOverdueInstallments(db.sales, db.payments),
+    };
   },
 
   async recordPayment(actor, input) {
