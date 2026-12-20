@@ -4,7 +4,7 @@ import { formatDateTime, formatMoney } from '@/lib/format';
 import { triggerPrintPdf } from '@/lib/export';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
-import { OrnixLogo } from '@/components/common/OrnixLogo';
+import { Logo } from '@/components/common/Logo';
 import type { PaymentEnrichedDTO } from '@/types';
 
 interface ReceiptViewProps {
@@ -24,7 +24,7 @@ export function ReceiptView({
     <div className="print-reset rounded-card border border-border bg-white p-6 text-foreground shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <OrnixLogo variant="dark" />
+          <Logo variant="full" tone="light" />
           <p className="mt-2 text-xs text-muted-foreground">{appConfig.dealershipAddress}</p>
           <p className="text-xs text-muted-foreground">
             {appConfig.dealershipPhone} · {appConfig.dealershipEmail}

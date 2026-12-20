@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import type { ColumnDef, SortingState } from '@tanstack/react-table';
-import { Lock, Plus, Search, Upload } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { appConfig } from '@/config/app';
 import { formatDate, isValidEthiopianPhone } from '@/lib/format';
 import { ServiceError } from '@/services/mock/store';
@@ -14,7 +14,6 @@ import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -59,7 +58,6 @@ export default function CustomersPage() {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [formServerError, setFormServerError] = useState<string | null>(null);
-  const [idPhotoData, setIdPhotoData] = useState<string | undefined>(undefined);
 
   const activeSort = sorting[0];
   const sortBy: CustomerSortField = activeSort
@@ -100,7 +98,6 @@ export default function CustomersPage() {
 
   const openModal = () => {
     setFormServerError(null);
-    setIdPhotoData(undefined);
     form.reset({
       full_name: '',
       phone: '+251',
@@ -111,15 +108,6 @@ export default function CustomersPage() {
       follow_up_note: '',
     });
     setModalOpen(true);
-  };
-
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (isSupabaseCustomers) return;
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setIdPhotoData(String(reader.result));
-    reader.readAsDataURL(file);
   };
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -134,13 +122,11 @@ export default function CustomersPage() {
         ...(isSupabaseCustomers
           ? {}
           : {
-              id_photo: idPhotoData,
               follow_up_date: values.follow_up_date || undefined,
               follow_up_note: values.follow_up_note || undefined,
             }),
       });
       setModalOpen(false);
-      setIdPhotoData(undefined);
       form.reset();
     } catch (err) {
       if (err instanceof ServiceError && err.field) {
@@ -235,7 +221,7 @@ export default function CustomersPage() {
     <div className="space-y-6">
       <PageHeader
         title="Customers"
-        description="Search customers by name, phone, email, or purchased VIN. National ID photos are kept private."
+        description="Search customers by name, phone, email, or purchased VIN."
         actions={
           <Button onClick={openModal}>
             <Plus className="h-4 w-4" />
@@ -316,7 +302,7 @@ export default function CustomersPage() {
           <DialogHeader>
             <DialogTitle>Create Customer</DialogTitle>
             <DialogDescription>
-              Customer ID documents are kept private and never exposed publicly.
+              Add customer contact details and National ID number.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={onSubmit} className="space-y-4">
@@ -409,37 +395,6 @@ export default function CustomersPage() {
                     <Input id="cust-fnote" {...form.register('follow_up_note')} />
                   </div>
                 </>
-              )}
-            </div>
-
-            <div className="space-y-1.5 rounded-input border border-border bg-slate-50/60 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <Label className="flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-ember" />
-                  National ID Photo
-                </Label>
-                <Badge variant="ember">Private</Badge>
-              </div>
-
-              {isSupabaseCustomers ? (
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <Button type="button" size="sm" variant="outline" disabled>
-                    <Upload className="h-3.5 w-3.5" />
-                    Upload ID Photo
-                  </Button>
-                  <p className="text-xs text-muted-foreground">
-                    ID photo storage is not connected yet
-                  </p>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 pt-1">
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-input border border-border bg-card px-3 py-2 text-xs font-medium hover:bg-muted">
-                    <Upload className="h-3.5 w-3.5" />
-                    {idPhotoData ? 'Replace ID Photo' : 'Upload ID Photo'}
-                    <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-                  </label>
-                  {idPhotoData && <span className="text-xs text-success">Photo attached</span>}
-                </div>
               )}
             </div>
 

@@ -130,11 +130,21 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
       inventory: 'supabase' | 'mock';
       sales: 'supabase' | 'mock';
       purchasing: 'supabase' | 'mock';
+      expenses: 'supabase' | 'mock';
+      reports: 'supabase' | 'mock';
+      dashboard: 'supabase' | 'mock';
+      users: 'supabase' | 'mock';
+      audit: 'supabase' | 'mock';
     };
   };
   const prevInventorySource = mutableConfig.dataSources.inventory;
   const prevSalesSource = mutableConfig.dataSources.sales;
   const prevPurchasingSource = mutableConfig.dataSources.purchasing;
+  const prevExpensesSource = mutableConfig.dataSources.expenses;
+  const prevReportsSource = mutableConfig.dataSources.reports;
+  const prevDashboardSource = mutableConfig.dataSources.dashboard;
+  const prevUsersSource = mutableConfig.dataSources.users;
+  const prevAuditSource = mutableConfig.dataSources.audit;
 
   beforeEach(() => {
     localStorage.clear();
@@ -143,12 +153,22 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
     mutableConfig.dataSources.inventory = 'mock';
     mutableConfig.dataSources.sales = 'mock';
     mutableConfig.dataSources.purchasing = 'mock';
+    mutableConfig.dataSources.expenses = 'mock';
+    mutableConfig.dataSources.reports = 'mock';
+    mutableConfig.dataSources.dashboard = 'mock';
+    mutableConfig.dataSources.users = 'mock';
+    mutableConfig.dataSources.audit = 'mock';
   });
 
   afterAll(() => {
     mutableConfig.dataSources.inventory = prevInventorySource;
     mutableConfig.dataSources.sales = prevSalesSource;
     mutableConfig.dataSources.purchasing = prevPurchasingSource;
+    mutableConfig.dataSources.expenses = prevExpensesSource;
+    mutableConfig.dataSources.reports = prevReportsSource;
+    mutableConfig.dataSources.dashboard = prevDashboardSource;
+    mutableConfig.dataSources.users = prevUsersSource;
+    mutableConfig.dataSources.audit = prevAuditSource;
   });
 
   it('enforces exact menu items per role and route access guards', () => {
@@ -190,10 +210,21 @@ describe('ORNIX RBAC, Masking, Finance & End-to-End Business Rules', () => {
 
     expect(canAccessRoute('sales', 'dashboard')).toBe(false);
     expect(canAccessRoute('sales', 'expenses')).toBe(false);
+    expect(canAccessRoute('sales', 'reports')).toBe(false);
     expect(canAccessRoute('sales', 'users')).toBe(false);
+    expect(canAccessRoute('sales', 'auditLog')).toBe(false);
     expect(canAccessRoute('manager', 'users')).toBe(false);
     expect(canAccessRoute('manager', 'expenses')).toBe(false);
     expect(canAccessRoute('manager', 'auditLog')).toBe(false);
+    expect(canAccessRoute('manager', 'reports')).toBe(true);
+    expect(canAccessRoute('cashier', 'expenses')).toBe(true);
+    expect(canAccessRoute('cashier', 'reports')).toBe(true);
+    expect(canAccessRoute('cashier', 'users')).toBe(false);
+    expect(canAccessRoute('cashier', 'auditLog')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'reports')).toBe(true);
+    expect(canAccessRoute('storekeeper', 'expenses')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'users')).toBe(false);
+    expect(canAccessRoute('storekeeper', 'auditLog')).toBe(false);
     expect(canAccessRoute('cashier', 'salesNew')).toBe(false);
     expect(canAccessRoute('storekeeper', 'salesNew')).toBe(false);
     expect(canAccessRoute('storekeeper', 'sales')).toBe(false);

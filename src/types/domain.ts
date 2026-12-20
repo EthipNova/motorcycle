@@ -177,7 +177,6 @@ export interface Customer {
   email?: string;
   address: string;
   national_id_number: string;
-  id_photo?: string;
   follow_up_date?: string;
   follow_up_note?: string;
   follow_up_history: FollowUpEntry[];
@@ -325,13 +324,15 @@ export interface Lead {
 
 export interface AuditLog {
   id: string;
-  user_id: string;
+  user_id: string | null;
   user_name: string;
-  user_role: UserRole;
+  user_email?: string;
+  user_role: UserRole | null;
   action: string;
   table: string;
   record_id: string;
   old_value: Record<string, unknown> | null;
   new_value: Record<string, unknown> | null;
   timestamp: string;
+  created_on?: string;
 }

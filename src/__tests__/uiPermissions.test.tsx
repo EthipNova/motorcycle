@@ -1404,28 +1404,35 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
   });
 
   it('hides Gross Profit, Net Profit, and Inventory Value tiles for Manager when managerCanSeeProfit is false', async () => {
-    const managerLogin = await services.auth.login('manager@ornix.et', TEST_PASS);
-    useAuthStore.setState({ user: managerLogin.user, initialized: true });
+    const mutableDataSources = appConfig.dataSources as { dashboard: 'supabase' | 'mock' };
+    const prevDash = mutableDataSources.dashboard;
+    mutableDataSources.dashboard = 'mock';
+    try {
+      const managerLogin = await services.auth.login('manager@ornix.et', TEST_PASS);
+      useAuthStore.setState({ user: managerLogin.user, initialized: true });
 
-    render(
-      <AppProviders>
-        <MemoryRouter initialEntries={['/portal']}>
-          <Routes>
-            <Route path="/portal" element={<PortalLayout />}>
-              <Route index element={<DashboardPage />} />
-            </Route>
-          </Routes>
-        </MemoryRouter>
-      </AppProviders>,
-    );
+      render(
+        <AppProviders>
+          <MemoryRouter initialEntries={['/portal']}>
+            <Routes>
+              <Route path="/portal" element={<PortalLayout />}>
+                <Route index element={<DashboardPage />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </AppProviders>,
+      );
 
-    expect(await screen.findByText('Executive Dashboard')).toBeInTheDocument();
-    expect(screen.getByText('Bikes Sold')).toBeInTheDocument();
-    expect(screen.getByText('Revenue')).toBeInTheDocument();
-    expect(screen.getByText('Cash Collected')).toBeInTheDocument();
-    expect(screen.queryByText('Gross Profit')).not.toBeInTheDocument();
-    expect(screen.queryByText('Net Profit')).not.toBeInTheDocument();
-    expect(screen.queryByText('Inventory Value (At Cost)')).not.toBeInTheDocument();
+      expect(await screen.findByText('Bikes Sold')).toBeInTheDocument();
+      expect(screen.getByText('Executive Dashboard')).toBeInTheDocument();
+      expect(screen.getByText('Revenue')).toBeInTheDocument();
+      expect(screen.getByText('Cash Collected')).toBeInTheDocument();
+      expect(screen.queryByText('Gross Profit')).not.toBeInTheDocument();
+      expect(screen.queryByText('Net Profit')).not.toBeInTheDocument();
+      expect(screen.queryByText('Inventory Value (At Cost)')).not.toBeInTheDocument();
+    } finally {
+      mutableDataSources.dashboard = prevDash;
+    }
   });
 
   it('hides list price and cost columns for Storekeeper in Inventory', async () => {
@@ -1451,7 +1458,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(screen.queryByText('Cost')).not.toBeInTheDocument();
   });
 
-  it('keeps customer National ID photo locked behind click-to-reveal in mock mode', async () => {
+  it('removes customer National ID photo card in mock mode while keeping ID number', async () => {
     const mutableDataSources = appConfig.dataSources as { customers: 'supabase' | 'mock' };
     const prev = mutableDataSources.customers;
     mutableDataSources.customers = 'mock';
@@ -1471,12 +1478,10 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
         </AppProviders>,
       );
 
-      const revealBtn = await screen.findByRole('button', {
-        name: /Private ID Photo — Click to Reveal/i,
-      });
-      expect(revealBtn).toBeInTheDocument();
-      fireEvent.click(revealBtn);
-      expect(await screen.findByRole('button', { name: /Hide ID Photo/i })).toBeInTheDocument();
+      expect(await screen.findByText('Contact & Financial Summary')).toBeInTheDocument();
+      expect(screen.queryByText(/National ID Photo/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Private ID Photo/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/ID photo storage/i)).not.toBeInTheDocument();
     } finally {
       mutableDataSources.customers = prev;
     }
@@ -1497,7 +1502,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
         </AppProviders>,
       );
 
-      expect(await screen.findByText(/Sign in to ORNIX Portal/i)).toBeInTheDocument();
+      expect(await screen.findByText(/Sign in to ABC Motors Portal/i)).toBeInTheDocument();
       expect(screen.queryByText(/DEMO PANEL/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/Reset Demo Data/i)).not.toBeInTheDocument();
     } finally {
@@ -1773,12 +1778,12 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     );
 
     // While session restores: loading skeleton renders without flashing Login or Inventory
-    expect(screen.queryByText(/Sign in to ORNIX Portal/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to ABC Motors Portal/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Motorcycle Inventory')).not.toBeInTheDocument();
     expect(document.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
 
     await waitFor(() => expect(typeof resolveGetSession).toBe('function'));
-    expect(screen.queryByText(/Sign in to ORNIX Portal/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sign in to ABC Motors Portal/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Motorcycle Inventory')).not.toBeInTheDocument();
 
     resolveGetSession({ data: { session: storeSession }, error: null });
@@ -1793,7 +1798,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     sbUiMock.state.currentSession = null;
     sbUiMock.state.emitAuthEvent('SIGNED_OUT', null);
 
-    expect(await screen.findByText(/Sign in to ORNIX Portal/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Sign in to ABC Motors Portal/i)).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Your session has expired. Please sign in again.',
     );
@@ -1880,7 +1885,6 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     fireEvent.mouseDown(docsTab);
     fireEvent.click(docsTab);
     expect(screen.getByText('File uploads are not connected yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /Add Document/i })).toBeDisabled();
 
     // Open Edit modal as Storekeeper -> VIN input must NOT be offered
@@ -1998,8 +2002,7 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add Model/i }));
     expect(await screen.findByText('New Motorcycle Model')).toBeInTheDocument();
-    expect(screen.getByText('File uploads are not connected yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Upload Photo' })).toBeDisabled();
+    expect(screen.getByLabelText(/Upload Photo \(Optional\)/i)).toBeEnabled();
 
     fireEvent.change(screen.getByLabelText('Brand'), { target: { value: 'Veloce' } });
     fireEvent.change(screen.getByLabelText('Model Name'), { target: { value: 'Apex 250R' } });
@@ -2147,8 +2150,9 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     expect(screen.queryByText('Purchases')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /New Customer/i }));
-    expect(await screen.findByText('ID photo storage is not connected yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Upload ID Photo/i })).toBeDisabled();
+    expect(await screen.findByLabelText(/National ID No\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/National ID Photo/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ID photo storage/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Abebe Kebede' } });
     fireEvent.change(screen.getByLabelText(/Phone/i), { target: { value: '+251911000001' } });
@@ -2185,9 +2189,9 @@ describe('ORNIX UI Rendering, RBAC & Field Masking Tests', () => {
     );
 
     expect(await screen.findByText('Contact & Financial Summary')).toBeInTheDocument();
-    expect(screen.getByText('ID photo storage is not connected yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Private ID Photo — Click to Reveal/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Upload ID Photo/i })).toBeDisabled();
+    expect(screen.queryByText(/ID photo storage/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/National ID Photo/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Private ID Photo/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /New Sale/i })).toBeEnabled();
 
     const followUpsTab = screen.getByRole('tab', { name: /Follow-ups \(1\)/i });

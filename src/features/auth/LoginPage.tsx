@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -17,7 +17,7 @@ import { strings } from '@/config/strings';
 import { useAuth } from '@/hooks/useAuth';
 import { services } from '@/services';
 import type { SafeUser, UserRole } from '@/types';
-import { OrnixLogo } from '@/components/common/OrnixLogo';
+import { Logo } from '@/components/common/Logo';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -47,6 +47,10 @@ export default function LoginPage() {
 
   const [otpPendingUser, setOtpPendingUser] = useState<SafeUser | null>(null);
   const [otpCode, setOtpCode] = useState('');
+
+  useEffect(() => {
+    document.title = `Sign In | ${appConfig.brand.name}`;
+  }, []);
 
   if (initialized && user) {
     return <Navigate to={ROLE_LANDING_ROUTES[user.role]} replace />;
@@ -112,7 +116,7 @@ export default function LoginPage() {
             <ArrowLeft className="h-4 w-4" />
             {strings.auth.backToWebsite}
           </Link>
-          <OrnixLogo variant="dark" />
+          <Logo variant="full" tone="light" />
         </div>
 
         <div className={appConfig.enableDemoTools ? 'grid grid-cols-1 gap-6 lg:grid-cols-12' : 'mx-auto max-w-md'}>

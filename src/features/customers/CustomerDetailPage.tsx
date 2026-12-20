@@ -1,20 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
   Circle,
-  Eye,
-  EyeOff,
-  Lock,
   Plus,
   ShoppingBag,
-  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { appConfig, isReturnsSupabaseEnabled } from '@/config/app';
 import { permissions } from '@/config/permissions';
-import { strings } from '@/config/strings';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate, formatDateTime, isValidEthiopianPhone } from '@/lib/format';
 import { ServiceError } from '@/services/mock/store';
@@ -26,7 +21,6 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { PermissionGate } from '@/components/common/PermissionGate';
 import { ErrorState, PageSkeleton } from '@/components/common/StateViews';
 import { StatusBadge } from '@/components/common/StatusBadge';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -49,11 +43,6 @@ export default function CustomerDetailPage() {
   const navigate = useNavigate();
   const isSupabaseCustomers = appConfig.dataSources.customers === 'supabase';
   const localToday = formatLocalDateISO();
-
-  const [revealIdPhoto, setRevealIdPhoto] = useState(false);
-  useEffect(() => {
-    setRevealIdPhoto(false);
-  }, [id]);
 
   const [followUpNote, setFollowUpNote] = useState('');
   const [followUpDate, setFollowUpDate] = useState(() =>
@@ -253,132 +242,54 @@ export default function CustomerDetailPage() {
           <TabsTrigger value="warranty">Warranty ({warranties.length})</TabsTrigger>
         </TabsList>
 
-        {/* Overview + Private ID Photo */}
+        {/* Overview */}
         <TabsContent value="overview">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-7">
-              <CardHeader>
-                <CardTitle>Contact & Financial Summary</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">Phone</dt>
-                    <dd className="mt-0.5 font-medium">{customer.phone}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">Email</dt>
-                    <dd className="mt-0.5">{customer.email ?? '—'}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">Address</dt>
-                    <dd className="mt-0.5">{customer.address}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">
-                      National ID
-                    </dt>
-                    <dd className="mt-0.5 font-mono">{customer.national_id_number}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">
-                      Total Balance Owed
-                    </dt>
-                    <dd className="mt-0.5 text-lg font-bold">
-                      <Money amount={customer.balance_owed} formulaKey="customerOwes" />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs font-semibold uppercase text-muted-foreground">
-                      Next Follow-up
-                    </dt>
-                    <dd className="mt-0.5">
-                      {formatDate(customer.follow_up_date)}
-                      {customer.follow_up_note && (
-                        <p className="text-xs text-muted-foreground">{customer.follow_up_note}</p>
-                      )}
-                    </dd>
-                  </div>
-                </dl>
-              </CardContent>
-            </Card>
-
-            <Card className="lg:col-span-5">
-              <CardHeader className="flex flex-row items-center justify-between">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Lock className="h-4 w-4 text-ember" />
-                  National ID Photo
-                </CardTitle>
-                <Badge variant="ember">Private</Badge>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {isSupabaseCustomers ? (
-                  <>
-                    <div className="flex flex-col items-center justify-center rounded-input border border-border bg-graphite-900/90 p-6 text-center text-white">
-                      <Lock className="mb-2 h-6 w-6 text-ember" />
-                      <p className="text-xs font-medium">Private Identification Document</p>
-                      <p className="mt-1 text-[11px] text-slate-300">
-                        ID photo storage is not connected yet
-                      </p>
-                      <div className="mt-3 flex flex-wrap justify-center gap-2">
-                        <Button type="button" size="sm" variant="secondary" disabled>
-                          <Eye className="h-3.5 w-3.5" />
-                          {strings.common.privatePhotoLock}
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" disabled>
-                          <Upload className="h-3.5 w-3.5" />
-                          Upload ID Photo
-                        </Button>
-                      </div>
-                    </div>
-                  </>
-                ) : customer.id_photo ? (
-                  <>
-                    <div className="relative overflow-hidden rounded-input border border-border bg-graphite-900">
-                      <img
-                        src={customer.id_photo}
-                        alt="Customer National ID"
-                        className={`w-full transition duration-200 ${
-                          revealIdPhoto ? 'blur-0 opacity-100' : 'blur-lg opacity-35 scale-105'
-                        }`}
-                      />
-                      {!revealIdPhoto && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-graphite-900/65 p-4 text-center text-white">
-                          <Lock className="mb-2 h-6 w-6 text-ember" />
-                          <p className="text-xs font-medium">
-                            Private Identification Document
-                          </p>
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="mt-3"
-                            onClick={() => setRevealIdPhoto(true)}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            {strings.common.privatePhotoLock}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                    {revealIdPhoto && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="w-full"
-                        onClick={() => setRevealIdPhoto(false)}
-                      >
-                        <EyeOff className="h-3.5 w-3.5" />
-                        {strings.common.hidePhoto}
-                      </Button>
+          <Card>
+            <CardHeader>
+              <CardTitle>Contact & Financial Summary</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">Phone</dt>
+                  <dd className="mt-0.5 font-medium">{customer.phone}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">Email</dt>
+                  <dd className="mt-0.5">{customer.email ?? '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">Address</dt>
+                  <dd className="mt-0.5">{customer.address}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">
+                    National ID
+                  </dt>
+                  <dd className="mt-0.5 font-mono">{customer.national_id_number}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">
+                    Total Balance Owed
+                  </dt>
+                  <dd className="mt-0.5 text-lg font-bold">
+                    <Money amount={customer.balance_owed} formulaKey="customerOwes" />
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-muted-foreground">
+                    Next Follow-up
+                  </dt>
+                  <dd className="mt-0.5">
+                    {formatDate(customer.follow_up_date)}
+                    {customer.follow_up_note && (
+                      <p className="text-xs text-muted-foreground">{customer.follow_up_note}</p>
                     )}
-                  </>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No ID photo uploaded.</p>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+                  </dd>
+                </div>
+              </dl>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {/* Purchases */}

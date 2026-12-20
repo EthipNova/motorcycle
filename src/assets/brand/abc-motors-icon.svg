@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="ABC Motors icon">
+  <rect width="64" height="64" rx="14" fill="#0E1116"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" stroke="#262D3A" stroke-width="2"/>
+  <!-- Dynamic wheel arc suggesting motion -->
+  <path d="M47 43.5A18 18 0 1 1 48.5 23" stroke="#F25C2A" stroke-width="5.5" stroke-linecap="round"/>
+  <!-- Forward-leaning geometric A monogram with speed cut -->
+  <path d="M20 46L33.5 16H41L50 46H42.2L40.3 39.2H29.4L26.9 46H20Z" fill="#FFFFFF"/>
+  <path d="M31.6 33.2H38.6L36.2 24.4L31.6 33.2Z" fill="#0E1116"/>
+  <!-- Speed slash cutting across wheel hub -->
+  <path d="M12 36H25" stroke="#F25C2A" stroke-width="4" stroke-linecap="round"/>
+</svg>

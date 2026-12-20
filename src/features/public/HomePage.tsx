@@ -43,7 +43,7 @@ export default function HomePage() {
               <span className="text-ember">Transparent Ownership.</span>
             </h1>
             <p className="max-w-xl text-base leading-relaxed text-slate-300 sm:text-lg">
-              Every ORNIX motorcycle is pre-inspected, individually tracked from arrival to delivery,
+              Every {appConfig.brand.name} motorcycle is pre-inspected, individually tracked from arrival to delivery,
               and backed by an official dealership warranty with clear upfront ETB pricing.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -73,7 +73,7 @@ export default function HomePage() {
                   bodyType="sport"
                   color="Ember Orange"
                   darkBg
-                  alt="ORNIX Flagship Motorcycle"
+                  alt={`${appConfig.brand.name} Flagship Motorcycle`}
                 />
               </div>
               <div className="mt-4 flex items-center justify-between text-xs text-slate-300">

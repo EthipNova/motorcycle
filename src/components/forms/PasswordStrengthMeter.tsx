@@ -1,5 +1,9 @@
 import { CheckCircle2, Circle } from 'lucide-react';
-import { evaluatePasswordStrength } from '@/lib/password';
+import {
+  evaluatePasswordStrength,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+} from '@/lib/password';
 import { cn } from '@/lib/utils';
 
 interface PasswordStrengthMeterProps {
@@ -18,11 +22,14 @@ export function PasswordStrengthMeter({ password }: PasswordStrengthMeterProps) 
   };
 
   const rules = [
-    { ok: result.checks.minLength, label: 'At least 8 characters' },
-    { ok: result.checks.hasUppercase, label: 'Uppercase letter (A–Z)' },
-    { ok: result.checks.hasLowercase, label: 'Lowercase letter (a–z)' },
-    { ok: result.checks.hasNumber, label: 'Digit (0–9)' },
-    { ok: result.checks.hasSpecial, label: 'Special character (!@#$)' },
+    {
+      ok: result.checks.minLength && result.checks.maxLength,
+      label: `${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} characters (required)`,
+    },
+    { ok: result.checks.hasLetter, label: 'At least one letter (required)' },
+    { ok: result.checks.hasNumber, label: 'At least one number (required)' },
+    { ok: result.checks.hasUppercase, label: 'Uppercase letter (recommended)' },
+    { ok: result.checks.hasSpecial, label: 'Special character (recommended)' },
   ];
 
   return (
@@ -32,7 +39,11 @@ export function PasswordStrengthMeter({ password }: PasswordStrengthMeterProps) 
         <span
           className={cn(
             'font-semibold',
-            result.score >= 3 ? 'text-success' : result.score === 2 ? 'text-warning' : 'text-danger',
+            result.score >= 3
+              ? 'text-success'
+              : result.score === 2
+                ? 'text-warning'
+                : 'text-danger',
           )}
         >
           {password ? result.label : 'Enter password'}
@@ -58,7 +69,11 @@ export function PasswordStrengthMeter({ password }: PasswordStrengthMeterProps) 
               r.ok ? 'text-success' : 'text-muted-foreground',
             )}
           >
-            {r.ok ? <CheckCircle2 className="h-3 w-3 shrink-0" /> : <Circle className="h-3 w-3 shrink-0" />}
+            {r.ok ? (
+              <CheckCircle2 className="h-3 w-3 shrink-0" />
+            ) : (
+              <Circle className="h-3 w-3 shrink-0" />
+            )}
             <span>{r.label}</span>
           </li>
         ))}

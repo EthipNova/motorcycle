@@ -114,7 +114,7 @@ export default function ContactPage() {
                 viewBox="0 0 420 210"
                 className="h-full w-full"
                 role="img"
-                aria-label="ORNIX Showroom stylized location map"
+                aria-label={`${appConfig.brand.name} Showroom stylized location map`}
               >
                 <rect width="420" height="210" fill="#171B22" />
                 <path d="M0 65 L420 95 M0 155 L420 120 M110 0 L150 210 M280 0 L245 210" stroke="#2B3340" strokeWidth="8" />
@@ -124,7 +124,7 @@ export default function ContactPage() {
                 <circle cx="215" cy="105" r="4" fill="#FFFFFF" />
                 <rect x="232" y="88" width="124" height="32" rx="6" fill="#0E1116" stroke="#334155" />
                 <text x="242" y="108" fill="#FFFFFF" fontSize="11" fontWeight="700" fontFamily="sans-serif">
-                  ORNIX Showroom
+                  {appConfig.brand.shortName} Showroom
                 </text>
               </svg>
             </div>

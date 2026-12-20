@@ -507,6 +507,7 @@ const SALE_HINT_FIELD_MAP: Record<string, string> = {
   first_due_date: 'first_due_date',
   note: 'note',
   reason: 'reason',
+  date_range: 'date_range',
 };
 
 export function mapSupabaseSaleError(

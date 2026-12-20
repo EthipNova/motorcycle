@@ -44,22 +44,6 @@ export interface MockDatabase {
 
 const major = (etb: number) => Math.round(etb * 100);
 
-function makePrivateIdSvg(name: string, idNumber: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="220" viewBox="0 0 380 220">
-    <rect width="380" height="220" rx="14" fill="#171B22"/>
-    <rect x="14" y="14" width="352" height="192" rx="10" fill="#232933" stroke="#394252"/>
-    <text x="28" y="42" fill="#F25C2A" font-family="sans-serif" font-size="12" font-weight="700">NATIONAL IDENTITY CARD · DEMO</text>
-    <rect x="28" y="60" width="84" height="104" rx="8" fill="#111622" stroke="#475266"/>
-    <circle cx="70" cy="96" r="18" fill="#647084"/>
-    <path d="M44 148c0-16 12-26 26-26s26 10 26 26" fill="#647084"/>
-    <text x="130" y="84" fill="#FFFFFF" font-family="sans-serif" font-size="15" font-weight="700">${name}</text>
-    <text x="130" y="110" fill="#94A3B8" font-family="monospace" font-size="13">${idNumber}</text>
-    <text x="130" y="138" fill="#94A3B8" font-family="sans-serif" font-size="11">Addis Ababa, Ethiopia</text>
-    <rect x="130" y="152" width="190" height="10" rx="4" fill="#334155"/>
-  </svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
 export function createSeedDatabase(now = new Date()): MockDatabase {
   const isoDaysAgo = (d: number) => subDays(now, d).toISOString();
   const dateDaysAgo = (d: number) => subDays(now, d).toISOString().slice(0, 10);
@@ -681,7 +665,6 @@ export function createSeedDatabase(now = new Date()): MockDatabase {
     email: c.email,
     address: c.address,
     national_id_number: c.nid,
-    id_photo: makePrivateIdSvg(c.name, c.nid),
     follow_up_date: c.fDays !== undefined ? (c.fDays < 0 ? dateDaysAgo(Math.abs(c.fDays)) : dateDaysAhead(c.fDays)) : undefined,
     follow_up_note: c.fNote,
     follow_up_history: c.fNote

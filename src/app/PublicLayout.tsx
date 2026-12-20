@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { m } from 'motion/react';
 import { Menu, Phone, ShieldCheck, ArrowUpRight } from 'lucide-react';
@@ -7,7 +7,7 @@ import { ROLE_LANDING_ROUTES } from '@/config/permissions';
 import { strings } from '@/config/strings';
 import { useAuth } from '@/hooks/useAuth';
 import { pageTransition } from '@/lib/motion';
-import { OrnixLogo } from '@/components/common/OrnixLogo';
+import { Logo } from '@/components/common/Logo';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -29,6 +29,23 @@ export function PublicLayout() {
   const { user } = useAuth();
   const location = useLocation();
 
+  useEffect(() => {
+    const p = location.pathname;
+    const pageTitle =
+      p === '/'
+        ? 'Showroom'
+        : p.startsWith('/motorcycles/')
+          ? 'Motorcycle Details'
+          : p.startsWith('/motorcycles')
+            ? 'Available Motorcycles'
+            : p.startsWith('/warranty-check')
+              ? 'Warranty Check'
+              : p.startsWith('/contact')
+                ? 'Contact'
+                : 'Page Not Found';
+    document.title = `${pageTitle} | ${appConfig.brand.name}`;
+  }, [location.pathname]);
+
   const navItems = [
     { label: strings.publicNav.home, to: '/', end: true },
     { label: strings.publicNav.motorcycles, to: '/motorcycles', end: false },
@@ -45,8 +62,8 @@ export function PublicLayout() {
       {/* Header */}
       <header className="public-header sticky top-0 z-40 border-b border-border/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          <Link to="/" aria-label="ORNIX Home">
-            <OrnixLogo variant="dark" />
+          <Link to="/" aria-label={`${appConfig.brand.name} Home`}>
+            <Logo variant="full" tone="light" />
           </Link>
 
           <nav aria-label="Public navigation" className="hidden items-center gap-1 md:flex">
@@ -95,7 +112,7 @@ export function PublicLayout() {
                   <SheetContent side="right" className="w-[300px]">
                     <SheetHeader>
                       <SheetTitle>
-                        <OrnixLogo variant="dark" />
+                        <Logo variant="full" tone="light" />
                       </SheetTitle>
                     </SheetHeader>
                     <nav className="flex flex-col gap-1.5 p-4">
@@ -148,7 +165,7 @@ export function PublicLayout() {
       <footer className="public-footer border-t border-graphite-800 bg-graphite-900 text-slate-300">
         <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 py-12 sm:grid-cols-2 sm:px-6 lg:grid-cols-4 lg:px-8">
           <div className="space-y-3">
-            <OrnixLogo variant="light" />
+            <Logo variant="full" tone="dark" />
             <p className="text-sm leading-relaxed text-slate-400">
               {appConfig.dealershipTagline}. Verified motorcycles with transparent dealership warranty coverage.
             </p>

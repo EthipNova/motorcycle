@@ -30,7 +30,12 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
 import { ReceiptView } from '@/components/data-display/ReceiptView';
-import { DateRangeFilter, type DatePreset } from '@/components/forms/DateRangeFilter';
+import {
+  DateRangeFilter,
+  resolvePresetDates,
+  validateDateRange,
+  type DatePreset,
+} from '@/components/forms/DateRangeFilter';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -69,7 +74,7 @@ export default function PaymentsPage() {
     preset: DatePreset;
     startDate?: string;
     endDate?: string;
-  }>({ preset: 'all' });
+  }>(() => ({ preset: 'month', ...resolvePresetDates('month') }));
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [pageIndex, setPageIndex] = useState(0);
@@ -101,30 +106,47 @@ export default function PaymentsPage() {
     : 'paid_at';
   const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
 
+  const dateRangeError = validateDateRange(dateRange.startDate, dateRange.endDate);
+  const queryStartDate = dateRange.preset === 'all' ? undefined : dateRange.startDate;
+  const queryEndDate = dateRange.preset === 'all' ? undefined : dateRange.endDate;
+
   const {
     data: pagedResult,
     isLoading,
     isError,
     error,
     refetch,
-  } = usePaymentsList({
-    startDate: dateRange.startDate,
-    endDate: dateRange.endDate,
-    method: methodFilter === 'all' ? undefined : (methodFilter as PaymentMethod),
-    search: search.trim() || undefined,
-    sortBy,
-    sortDir,
-    page: pageIndex,
-    pageSize: PAGE_SIZE,
-  });
+  } = usePaymentsList(
+    {
+      startDate: queryStartDate,
+      endDate: queryEndDate,
+      method: methodFilter === 'all' ? undefined : (methodFilter as PaymentMethod),
+      search: search.trim() || undefined,
+      sortBy,
+      sortDir,
+      page: pageIndex,
+      pageSize: PAGE_SIZE,
+    },
+    !dateRangeError,
+  );
 
   const payments = pagedResult?.items ?? [];
   const totalCount = pagedResult?.totalCount ?? 0;
 
-  const summaryQuery = usePaymentSummary({
-    startDate: dateRange.startDate,
-    endDate: dateRange.endDate,
-  });
+  const summaryQuery = usePaymentSummary(
+    {
+      startDate: queryStartDate,
+      endDate: queryEndDate,
+    },
+    !dateRangeError,
+  );
+
+  const serverDateRangeError =
+    (summaryQuery.error instanceof ServiceError && summaryQuery.error.field === 'date_range'
+      ? summaryQuery.error.message
+      : null) ??
+    (error instanceof ServiceError && error.field === 'date_range' ? error.message : null);
+  const displayedDateError = dateRangeError ?? serverDateRangeError;
 
   const payableSalesQuery = usePayableSales(saleSearch, recordOpen);
   const openPayableSales = payableSalesQuery.data ?? [];
@@ -330,7 +352,7 @@ export default function PaymentsPage() {
       />
 
       {/* Summary Strip */}
-      {summaryQuery.isError ? (
+      {summaryQuery.isError && !serverDateRangeError ? (
         <Card className="border-danger/30 bg-danger-tint p-4 flex flex-wrap items-center justify-between gap-2 text-sm text-danger">
           <span>
             {summaryQuery.error instanceof Error
@@ -358,7 +380,7 @@ export default function PaymentsPage() {
           </Card>
           <Card className="p-4">
             <p className="text-xs font-semibold uppercase text-muted-foreground">
-              Outstanding Customer Balances
+              Outstanding Balances (As of today)
             </p>
             <div className="mt-1 font-heading text-2xl font-bold">
               {summaryQuery.isLoading ? (
@@ -373,7 +395,7 @@ export default function PaymentsPage() {
           </Card>
           <Card className="p-4">
             <p className="text-xs font-semibold uppercase text-muted-foreground">
-              Overdue Installments
+              Overdue Installments (As of today)
             </p>
             <div className="mt-1 flex items-center gap-2">
               {summaryQuery.isLoading ? (
@@ -399,6 +421,8 @@ export default function PaymentsPage() {
           preset={dateRange.preset}
           startDate={dateRange.startDate}
           endDate={dateRange.endDate}
+          showYear
+          error={displayedDateError}
           onChange={(next) => {
             setDateRange(next);
             setPageIndex(0);
@@ -441,8 +465,8 @@ export default function PaymentsPage() {
         columns={columns}
         data={payments}
         pageSize={PAGE_SIZE}
-        isLoading={isLoading}
-        isError={isError}
+        isLoading={!dateRangeError && isLoading}
+        isError={isError && !serverDateRangeError}
         errorMessage={error instanceof Error ? error.message : undefined}
         onRetry={() => refetch()}
         serverPagination={{

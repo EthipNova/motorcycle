@@ -4,6 +4,7 @@ import { normalizePhone } from '@/lib/format';
 import type { ExpenseService, PurchasingService } from '@/services/api';
 import type {
   Expense,
+  ExpenseCategory,
   ExpenseEnrichedDTO,
   Motorcycle,
   PurchaseOrder,
@@ -774,8 +775,8 @@ export const mockExpenseService: ExpenseService = {
     const db = getDb();
     let list = db.expenses.slice();
 
-    if (!filters?.includeVoided) {
-      // Still return all if requested; default show both or filter in UI—let's return all unless explicitly false
+    if (filters?.includeVoided === false) {
+      list = list.filter((e) => e.status === 'Active');
     }
     if (filters?.category) {
       list = list.filter((e) => e.category === filters.category);
@@ -799,18 +800,126 @@ export const mockExpenseService: ExpenseService = {
       });
   },
 
+  async listPaged(actor, params) {
+    await simulateLatency(150, 260);
+    assertPermission(
+      permissions.canManageExpenses(actor.role),
+      'Only Owner or Cashier can access expenses.',
+    );
+    const db = getDb();
+    let list = db.expenses.slice();
+
+    if (params?.category) {
+      list = list.filter((e) => e.category === params.category);
+    }
+    if (params?.status === 'active') {
+      list = list.filter((e) => e.status === 'Active');
+    } else if (params?.status === 'voided') {
+      list = list.filter((e) => e.status === 'Voided');
+    }
+    if (params?.startDate || params?.endDate) {
+      list = list.filter((e) =>
+        isDateInPeriod(e.date, { startDate: params.startDate, endDate: params.endDate }),
+      );
+    }
+    if (params?.search?.trim()) {
+      const q = params.search.trim().toLowerCase();
+      list = list.filter((e) => e.note.toLowerCase().includes(q));
+    }
+
+    const sortBy = params?.sortBy ?? 'expense_date';
+    const dir = params?.sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      switch (sortBy) {
+        case 'category':
+          return a.category.localeCompare(b.category) * dir;
+        case 'amount':
+          return (a.amount - b.amount) * dir;
+        case 'is_voided':
+          return ((a.status === 'Voided' ? 1 : 0) - (b.status === 'Voided' ? 1 : 0)) * dir;
+        case 'created_at':
+          return a.created_at.localeCompare(b.created_at) * dir;
+        case 'expense_date':
+        default:
+          return a.date.localeCompare(b.date) * dir;
+      }
+    });
+
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    const paged = list.slice(start, start + pageSize);
+
+    return {
+      items: paged.map((e): ExpenseEnrichedDTO => {
+        const rec = db.users.find((u) => u.id === e.recorded_by);
+        const voidUser = e.voided_by ? db.users.find((u) => u.id === e.voided_by) : undefined;
+        return {
+          ...e,
+          recorded_by_name: rec?.name ?? 'Staff',
+          voided_by_name: voidUser?.name,
+        };
+      }),
+      totalCount: list.length,
+      page,
+      pageSize,
+    };
+  },
+
+  async getSummary(actor, params) {
+    await simulateLatency(120, 220);
+    assertPermission(
+      permissions.canManageExpenses(actor.role),
+      'Only Owner or Cashier can access expenses.',
+    );
+    const db = getDb();
+    let list = db.expenses.slice();
+    if (params?.category) {
+      list = list.filter((e) => e.category === params.category);
+    }
+    if (params?.startDate || params?.endDate) {
+      list = list.filter((e) =>
+        isDateInPeriod(e.date, { startDate: params.startDate, endDate: params.endDate }),
+      );
+    }
+    const active = list.filter((e) => e.status === 'Active');
+    const voidedCount = list.filter((e) => e.status === 'Voided').length;
+    const catMap = new Map<ExpenseCategory, { total: number; count: number }>();
+    let total = 0;
+    for (const e of active) {
+      total += e.amount;
+      const cur = catMap.get(e.category) ?? { total: 0, count: 0 };
+      cur.total += e.amount;
+      cur.count += 1;
+      catMap.set(e.category, cur);
+    }
+    return {
+      total,
+      count: active.length,
+      voided_count: voidedCount,
+      by_category: Array.from(catMap.entries()).map(([category, v]) => ({
+        category,
+        total: v.total,
+        count: v.count,
+      })),
+    };
+  },
+
   async create(actor, input) {
     await simulateLatency(220, 360);
     assertPermission(permissions.canManageExpenses(actor.role));
     if (input.amount <= 0) throw new ServiceError('Expense amount must be positive.', 400);
-    if (!input.note.trim()) throw new ServiceError('Expense note/description is required.', 400);
+    const trimmedNote = input.note?.trim() ?? '';
+    if (input.category === 'Other' && !trimmedNote) {
+      throw new ServiceError('A note is required when category is Other.', 400, '23514', 'note');
+    }
     const db = getDb();
     const expense: Expense = {
       id: `exp-${Date.now()}`,
       category: input.category,
       amount: Math.round(input.amount),
       date: input.date,
-      note: input.note.trim(),
+      note: trimmedNote,
       recorded_by: actor.id,
       status: 'Active',
       created_at: new Date().toISOString(),
@@ -838,6 +947,9 @@ export const mockExpenseService: ExpenseService = {
     const expense = db.expenses.find((e) => e.id === id);
     if (!expense) throw new ServiceError('Expense not found.', 404);
     if (expense.status === 'Voided') throw new ServiceError('Expense is already voided.', 400);
+    if (actor.role !== 'owner' && expense.recorded_by !== actor.id) {
+      throw new ServiceError('Cashiers can only void expenses they recorded.', 403);
+    }
 
     expense.status = 'Voided';
     expense.void_reason = reason.trim();

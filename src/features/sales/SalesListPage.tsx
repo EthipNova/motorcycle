@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { Plus, Search } from 'lucide-react';
+import { appConfig } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { calcCashCollected, calcRevenue, getCompletedSoldSales } from '@/lib/finance';
@@ -15,7 +16,11 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { PermissionGate } from '@/components/common/PermissionGate';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
-import { DateRangeFilter, type DatePreset } from '@/components/forms/DateRangeFilter';
+import {
+  DateRangeFilter,
+  validateDateRange,
+  type DatePreset,
+} from '@/components/forms/DateRangeFilter';
 import { ExportMenu } from '@/components/forms/ExportMenu';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -64,24 +69,29 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
     : 'created_at';
   const sortDir: 'asc' | 'desc' = activeSort ? (activeSort.desc ? 'desc' : 'asc') : 'desc';
 
+  const dateRangeError = validateDateRange(dateRange.startDate, dateRange.endDate);
+
   const {
     data: pagedResult,
     isLoading,
     isError,
     error,
     refetch,
-  } = useSalesList({
-    onlyMine: isSalesRole ? true : undefined,
-    status: statusFilter === 'all' ? undefined : (statusFilter as SaleStatus),
-    soldBy: !isSalesRole && soldByFilter !== 'all' ? soldByFilter : undefined,
-    startDate: dateRange.startDate,
-    endDate: dateRange.endDate,
-    search: search.trim() || undefined,
-    sortBy,
-    sortDir,
-    page: pageIndex,
-    pageSize: PAGE_SIZE,
-  });
+  } = useSalesList(
+    {
+      onlyMine: isSalesRole ? true : undefined,
+      status: statusFilter === 'all' ? undefined : (statusFilter as SaleStatus),
+      soldBy: !isSalesRole && soldByFilter !== 'all' ? soldByFilter : undefined,
+      startDate: dateRange.startDate,
+      endDate: dateRange.endDate,
+      search: search.trim() || undefined,
+      sortBy,
+      sortDir,
+      page: pageIndex,
+      pageSize: PAGE_SIZE,
+    },
+    !dateRangeError,
+  );
 
   const sales = pagedResult?.items ?? [];
   const totalCount = pagedResult?.totalCount ?? 0;
@@ -96,7 +106,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
         startDate: dateRange.startDate,
         endDate: dateRange.endDate,
       }),
-    enabled: isSalesRole,
+    enabled: isSalesRole && !dateRangeError,
   });
 
   // For own-sales summary strip
@@ -107,7 +117,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
         startDate: dateRange.startDate,
         endDate: dateRange.endDate,
       }),
-    enabled: isSalesRole,
+    enabled: isSalesRole && !dateRangeError,
   });
 
   const ownMetrics = useMemo(() => {
@@ -217,7 +227,7 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
           <>
             {isSalesRole && (
               <ExportMenu
-                filename="ornix-my-sales"
+                filename={`${appConfig.brand.exportPrefix}-my-sales`}
                 getExcelSheets={() => [
                   {
                     name: 'My Sales',
@@ -285,6 +295,8 @@ export default function SalesListPage({ onlyMine = false }: { onlyMine?: boolean
             preset={dateRange.preset}
             startDate={dateRange.startDate}
             endDate={dateRange.endDate}
+            showYear
+            error={dateRangeError}
             onChange={(next) => {
               setDateRange(next);
               setPageIndex(0);

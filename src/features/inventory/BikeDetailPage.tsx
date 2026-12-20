@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { appConfig } from '@/config/app';
+import { MAX_BIKE_PHOTOS } from '@/lib/imageUpload';
 import { ServiceError } from '@/services/mock/store';
+import {
+  supabasePhotosService,
+  type InventoryPhotoDTO,
+} from '@/services/supabase/photosService';
 import ForbiddenPage from '@/features/auth/ForbiddenPage';
 import {
   ArrowLeft,
@@ -9,9 +16,11 @@ import {
   Edit,
   FileText,
   Globe,
+  ImagePlus,
   MapPin,
   Paperclip,
   ShoppingBag,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { permissions } from '@/config/permissions';
@@ -23,9 +32,11 @@ import { useMotorcycleDetail, useMotorcycleMutations } from './hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
 import { Money } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ReasonDialog } from '@/components/common/ReasonDialog';
 import { ErrorState, PageSkeleton } from '@/components/common/StateViews';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { Timeline } from '@/components/data-display/Timeline';
+import { PhotoPicker, type SelectedPhotoItem } from '@/components/forms/PhotoPicker';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -54,11 +65,25 @@ export default function BikeDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const actor = usePortalUser();
+  const qc = useQueryClient();
+  const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
 
   const { data, isLoading, isError, error, refetch } = useMotorcycleDetail(id);
   const { updateBike, changeStatus, addAttachment } = useMotorcycleMutations();
+  const photosQuery = useQuery({
+    queryKey: ['inventory-photos', id],
+    queryFn: () => supabasePhotosService.listBikePhotos(id!),
+    enabled: Boolean(id) && isSupabaseInventory,
+  });
 
   const [selectedPhotoIdx, setSelectedPhotoIdx] = useState(0);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [addPhotosOpen, setAddPhotosOpen] = useState(false);
+  const [pendingPhotos, setPendingPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [photoProgress, setPhotoProgress] = useState<Record<string, 'uploading' | 'done' | 'error'>>({});
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [removePhotoTarget, setRemovePhotoTarget] = useState<InventoryPhotoDTO | null>(null);
+  const [removingPhoto, setRemovingPhoto] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [targetStatus, setTargetStatus] = useState<MotorcycleStatus | ''>('');
   const [statusNote, setStatusNote] = useState('');
@@ -115,7 +140,6 @@ export default function BikeDetailPage() {
   }
 
   const { bike, events, model } = data;
-  const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
   const isStorekeeper = actor.role === 'storekeeper';
   const canEdit = permissions.canEditInventory(actor.role);
   const canEditPrice = permissions.canEditBikePrice(actor.role);
@@ -123,6 +147,53 @@ export default function BikeDetailPage() {
   const canSeeCost = permissions.canViewInventoryCost(actor.role);
   const canToggleWeb = permissions.canToggleWebsite(actor.role);
   const canCreateSale = permissions.canCreateSale(actor.role);
+
+  const supabasePhotos = photosQuery.data ?? [];
+  const remainingPhotoSlots = Math.max(0, MAX_BIKE_PHOTOS - supabasePhotos.length);
+  const safeSelectedIdx =
+    isSupabaseInventory && supabasePhotos.length > 0
+      ? Math.min(selectedPhotoIdx, supabasePhotos.length - 1)
+      : selectedPhotoIdx;
+  const activeSupabasePhoto =
+    isSupabaseInventory && supabasePhotos.length > 0
+      ? supabasePhotos[safeSelectedIdx]
+      : null;
+  const heroPhotoToken = activeSupabasePhoto
+    ? activeSupabasePhoto.public_url
+    : bike.photos[safeSelectedIdx] ?? (model.photo || bike.photos[0]);
+
+  const handleUploadMorePhotos = async () => {
+    if (!id || pendingPhotos.length === 0) return;
+    setUploadingPhotos(true);
+    let successCount = 0;
+    const failed: string[] = [];
+    for (const item of pendingPhotos) {
+      setPhotoProgress((prev) => ({ ...prev, [item.id]: 'uploading' }));
+      try {
+        await supabasePhotosService.uploadAndRegisterBikePhoto(id, item.file);
+        setPhotoProgress((prev) => ({ ...prev, [item.id]: 'done' }));
+        successCount += 1;
+      } catch (err) {
+        setPhotoProgress((prev) => ({ ...prev, [item.id]: 'error' }));
+        failed.push(`${item.file.name} (${err instanceof Error ? err.message : 'failed'})`);
+      }
+    }
+    setUploadingPhotos(false);
+    qc.invalidateQueries({ queryKey: ['inventory-photos', id] });
+    qc.invalidateQueries({ queryKey: ['inventory-photo-covers'] });
+    qc.invalidateQueries({ queryKey: ['motorcycle', id] });
+    qc.invalidateQueries({ queryKey: ['motorcycles'] });
+
+    if (failed.length > 0) {
+      toast.warning(`Uploaded ${successCount}, failed ${failed.length}: ${failed.join('; ')}`);
+    } else {
+      toast.success(`${successCount} photo(s) uploaded.`);
+      pendingPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setPendingPhotos([]);
+      setPhotoProgress({});
+      setAddPhotosOpen(false);
+    }
+  };
 
   const transitionOptions = getStatusTransitionOptions(
     bike.status,
@@ -316,27 +387,108 @@ export default function BikeDetailPage() {
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Gallery */}
             <Card className="lg:col-span-5 overflow-hidden">
-              <div className="aspect-[16/10] w-full">
+              <button
+                type="button"
+                className="relative block aspect-[16/10] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ember"
+                onClick={() => {
+                  if (activeSupabasePhoto) {
+                    setLightboxUrl(activeSupabasePhoto.public_url);
+                  }
+                }}
+                aria-label={activeSupabasePhoto ? 'Open photo preview' : 'Motorcycle preview'}
+              >
                 <BikeIllustration
-                  photo={bike.photos[selectedPhotoIdx] ?? bike.photos[0]}
+                  photo={heroPhotoToken}
                   bodyType={bike.body_type}
                   color={bike.color}
+                  alt={`${bike.brand} ${bike.model_name}`}
                 />
-              </div>
-              <div className="flex flex-wrap items-center gap-2 border-t border-border p-3">
-                {bike.photos.map((p, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setSelectedPhotoIdx(idx)}
-                    className={`h-14 w-20 overflow-hidden rounded-input border-2 transition ${
-                      selectedPhotoIdx === idx ? 'border-ember' : 'border-border'
-                    }`}
-                  >
-                    <BikeIllustration photo={p} bodyType={bike.body_type} color={bike.color} />
-                  </button>
-                ))}
-              </div>
+                {activeSupabasePhoto?.is_cover && (
+                  <span className="absolute left-2 top-2 rounded bg-graphite-900/80 px-2 py-0.5 text-[10px] font-semibold uppercase text-white">
+                    Cover
+                  </span>
+                )}
+              </button>
+
+              {isSupabaseInventory ? (
+                <div className="space-y-3 border-t border-border p-3">
+                  {supabasePhotos.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {supabasePhotos.map((p, idx) => (
+                        <div key={p.id} className="group relative">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPhotoIdx(idx)}
+                            className={`h-14 w-20 overflow-hidden rounded-input border-2 transition ${
+                              safeSelectedIdx === idx ? 'border-ember' : 'border-border'
+                            }`}
+                          >
+                            <img
+                              src={p.public_url}
+                              alt={p.file_name}
+                              loading="lazy"
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              aria-label={`Remove ${p.file_name}`}
+                              onClick={() => setRemovePhotoTarget(p)}
+                              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-graphite-900 text-white shadow hover:bg-danger"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {model.photo
+                        ? 'Showing model photo fallback. No bike-specific photos uploaded yet.'
+                        : 'No photos uploaded for this motorcycle yet.'}
+                    </p>
+                  )}
+                  {canEdit && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        {supabasePhotos.length} / {MAX_BIKE_PHOTOS} photos
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={remainingPhotoSlots === 0}
+                        onClick={() => {
+                          pendingPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+                          setPendingPhotos([]);
+                          setPhotoProgress({});
+                          setAddPhotosOpen(true);
+                        }}
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        Add Photos
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 border-t border-border p-3">
+                  {bike.photos.map((p, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setSelectedPhotoIdx(idx)}
+                      className={`h-14 w-20 overflow-hidden rounded-input border-2 transition ${
+                        safeSelectedIdx === idx ? 'border-ember' : 'border-border'
+                      }`}
+                    >
+                      <BikeIllustration photo={p} bodyType={bike.body_type} color={bike.color} />
+                    </button>
+                  ))}
+                </div>
+              )}
             </Card>
 
             {/* Specs & Financials */}
@@ -469,7 +621,7 @@ export default function BikeDetailPage() {
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-3">
               <div>
-                <CardTitle>Photos & Documents</CardTitle>
+                <CardTitle>Documents</CardTitle>
                 {isSupabaseInventory && (
                   <p className="mt-1 text-xs text-muted-foreground">
                     File uploads are not connected yet
@@ -479,15 +631,10 @@ export default function BikeDetailPage() {
               {canEdit && (
                 <div className="flex items-center gap-2">
                   {isSupabaseInventory ? (
-                    <>
-                      <Button size="sm" variant="outline" disabled>
-                        Upload Photo
-                      </Button>
-                      <Button size="sm" variant="outline" disabled>
-                        <Paperclip className="h-3.5 w-3.5" />
-                        Add Document
-                      </Button>
-                    </>
+                    <Button size="sm" variant="outline" disabled>
+                      <Paperclip className="h-3.5 w-3.5" />
+                      Add Document
+                    </Button>
                   ) : (
                     <>
                       <Label
@@ -872,6 +1019,99 @@ export default function BikeDetailPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Photos Dialog (Supabase Storage) */}
+      <Dialog
+        open={addPhotosOpen}
+        onOpenChange={(open) => {
+          if (!uploadingPhotos) {
+            setAddPhotosOpen(open);
+            if (!open) {
+              pendingPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+              setPendingPhotos([]);
+              setPhotoProgress({});
+            }
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Add Motorcycle Photos</DialogTitle>
+            <DialogDescription>
+              Up to {remainingPhotoSlots} more photo(s) can be added ({MAX_BIKE_PHOTOS} max per bike).
+            </DialogDescription>
+          </DialogHeader>
+          <PhotoPicker
+            items={pendingPhotos}
+            onChange={setPendingPhotos}
+            maxFiles={Math.max(1, remainingPhotoSlots)}
+            disabled={uploadingPhotos}
+            progressMap={photoProgress}
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={uploadingPhotos}
+              onClick={() => setAddPhotosOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={uploadingPhotos || pendingPhotos.length === 0}
+              onClick={handleUploadMorePhotos}
+            >
+              {uploadingPhotos ? 'Uploading...' : `Upload ${pendingPhotos.length || ''} Photo(s)`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Remove Photo Confirmation (optional reason) */}
+      <ReasonDialog
+        open={Boolean(removePhotoTarget)}
+        onOpenChange={(o) => !o && setRemovePhotoTarget(null)}
+        title="Remove Photo"
+        description="Removes this photo from the gallery. The underlying file stays preserved in storage (no hard deletes)."
+        confirmLabel="Remove Photo"
+        reasonRequired={false}
+        isLoading={removingPhoto}
+        onConfirm={async (reason) => {
+          if (!removePhotoTarget || !id) return;
+          setRemovingPhoto(true);
+          try {
+            await supabasePhotosService.removeBikePhoto(removePhotoTarget.id, reason);
+            qc.invalidateQueries({ queryKey: ['inventory-photos', id] });
+            qc.invalidateQueries({ queryKey: ['inventory-photo-covers'] });
+            qc.invalidateQueries({ queryKey: ['motorcycle', id] });
+            qc.invalidateQueries({ queryKey: ['motorcycles'] });
+            toast.success('Photo removed from gallery.');
+            setRemovePhotoTarget(null);
+            setSelectedPhotoIdx(0);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Unable to remove photo.');
+          } finally {
+            setRemovingPhoto(false);
+          }
+        }}
+      />
+
+      {/* Photo Lightbox */}
+      <Dialog open={Boolean(lightboxUrl)} onOpenChange={(o) => !o && setLightboxUrl(null)}>
+        <DialogContent className="max-w-3xl p-2 bg-graphite-900 border-graphite-700">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Motorcycle Photo Preview</DialogTitle>
+          </DialogHeader>
+          {lightboxUrl && (
+            <img
+              src={lightboxUrl}
+              alt={`${bike.brand} ${bike.model_name}`}
+              className="max-h-[80vh] w-full rounded object-contain"
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>

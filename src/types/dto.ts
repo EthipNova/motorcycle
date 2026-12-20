@@ -1,9 +1,11 @@
 import type {
   Attachment,
+  AuditLog,
   BikeBodyType,
   Customer,
   DiscountApprovalStatus,
   Expense,
+  ExpenseCategory,
   InstallmentPlan,
   Lead,
   LeadStatus,
@@ -12,10 +14,12 @@ import type {
   MotorcycleEvent,
   MotorcycleStatus,
   Payment,
+  PaymentMethod,
   POLine,
   PurchaseOrder,
   ReturnRecord,
   ReturnStatus,
+  SafeUser,
   Sale,
   SalePlanType,
   SaleStatus,
@@ -563,6 +567,243 @@ export interface ExpenseEnrichedDTO extends Expense {
   voided_by_name?: string;
 }
 
+export type ExpenseSortField =
+  | 'expense_date'
+  | 'category'
+  | 'amount'
+  | 'is_voided'
+  | 'created_at';
+
+export type ExpenseStatusFilter = 'all' | 'active' | 'voided';
+
+export interface ExpenseListResultDTO {
+  items: ExpenseEnrichedDTO[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface ExpenseSummaryDTO {
+  total: number;
+  count: number;
+  voided_count: number;
+  by_category: { category: ExpenseCategory; total: number; count: number }[];
+}
+
+export type ReportKey =
+  | 'sales'
+  | 'cash'
+  | 'receivables'
+  | 'payables'
+  | 'expenses'
+  | 'profit'
+  | 'stock';
+
+export interface ReportsAccessDTO {
+  role: UserRole;
+  reports: ReportKey[];
+  can_see_profit: boolean;
+  can_see_inventory_value: boolean;
+}
+
+export interface SalesReportDTO {
+  totals: {
+    bikes_sold: number;
+    revenue: number;
+    discount_total: number;
+    cost_total: number | null;
+    gross_profit: number | null;
+  };
+  by_day: { date: string; bikes: number; revenue: number }[];
+  by_model: {
+    brand: string;
+    model_name: string;
+    units: number;
+    revenue: number;
+    gross_profit: number | null;
+  }[];
+  by_employee: {
+    sold_by: string;
+    sold_by_name: string;
+    units: number;
+    revenue: number;
+    gross_profit: number | null;
+  }[];
+  rows: {
+    sale_id: string;
+    sale_no: string;
+    sold_on: string;
+    customer_name: string;
+    brand: string;
+    model_name: string;
+    vin: string;
+    sold_by_name: string;
+    list_price: number;
+    discount: number;
+    final_price: number;
+    bike_cost: number | null;
+    gross_profit: number | null;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface CashReportDTO {
+  totals: {
+    received: number;
+    refunds: number;
+    cash_collected: number;
+    payments_count: number;
+  };
+  by_method: { method: PaymentMethod; received: number; refunds: number; net: number }[];
+  by_day: { date: string; received: number; refunds: number; net: number }[];
+  rows: {
+    receipt_no: string;
+    paid_on: string;
+    sale_no: string;
+    customer_name: string;
+    method: PaymentMethod;
+    reference_no: string | null;
+    amount: number;
+    is_refund: boolean;
+    received_by_name: string;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface ReceivablesReportDTO {
+  totals: {
+    total_outstanding: number;
+    open_sales: number;
+    overdue_sales: number;
+    overdue_installments: number;
+  };
+  rows: {
+    sale_id: string;
+    sale_no: string;
+    customer_name: string;
+    customer_phone: string | null;
+    brand: string;
+    model_name: string;
+    vin: string;
+    final_price: number;
+    paid: number;
+    balance: number;
+    status: string;
+    payment_plan: string | null;
+    discount_approval: string;
+    overdue_installments: number;
+    next_due_date: string | null;
+    created_on: string;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface PayablesReportDTO {
+  totals: {
+    total_payable: number;
+    open_orders: number;
+    suppliers: number;
+  };
+  by_supplier: { supplier_id: string; supplier_name: string; balance: number }[];
+  rows: {
+    po_id: string;
+    po_number: string;
+    supplier_name: string;
+    order_date: string;
+    status: string;
+    total: number;
+    paid: number;
+    balance: number;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface ExpensesReportDTO {
+  totals: {
+    total: number;
+    count: number;
+    voided_count: number;
+  };
+  by_category: { category: ExpenseCategory; total: number; count: number }[];
+  by_day: { date: string; total: number }[];
+  rows: {
+    id: string;
+    expense_date: string;
+    category: ExpenseCategory;
+    amount: number;
+    note: string;
+    recorded_by_name: string;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface ProfitReportDTO {
+  totals: {
+    revenue: number;
+    cost_of_bikes: number;
+    gross_profit: number;
+    expenses: number;
+    net_profit: number;
+  };
+  by_day: {
+    date: string;
+    revenue: number;
+    gross_profit: number;
+    expenses: number;
+    net_profit: number;
+  }[];
+}
+
+export interface StockReportDTO {
+  totals: {
+    bikes: number;
+    in_stock: number;
+    reserved: number;
+    in_transit: number;
+    ordered: number;
+    workshop: number;
+    returned: number;
+    inventory_value: number | null;
+  };
+  by_status: { status: string; count: number; value: number | null }[];
+  by_location: { location: string; count: number }[];
+  aging: { bucket: string; count: number; value: number | null }[];
+  rows: {
+    vin: string;
+    brand: string;
+    model_name: string;
+    color: string;
+    year: number;
+    status: string;
+    location: string;
+    arrived_on: string | null;
+    days_in_stock: number | null;
+    list_price: number | null;
+    cost: number | null;
+  }[];
+  rows_truncated: boolean;
+}
+
+export interface AdminUserListResultDTO {
+  items: SafeUser[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface AuditLogListResultDTO {
+  items: AuditLog[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface AuditLogFiltersDTO {
+  actions: string[];
+  tables: string[];
+  users: { id: string; name: string }[];
+}
+
 export interface LeadFollowUpDTO {
   id: string;
   lead_id: string;
@@ -603,22 +844,26 @@ export interface LeadListResultDTO {
 export type LeadStatusCountsDTO = Record<'all' | LeadStatus, number>;
 
 export interface DashboardSummaryDTO {
+  range?: { from: string; to: string };
+  can_see_profit?: boolean;
   bikes_sold: number;
   revenue: number;
   cash_collected: number;
-  gross_profit?: number; // masked if !canViewProfit
-  net_profit?: number; // masked if !canViewProfit
+  gross_profit?: number; // masked if !canViewProfit (null from DB never turned into 0)
+  net_profit?: number; // masked if !canViewProfit (null from DB never turned into 0)
   expenses: number;
   outstanding_customer_balances: number;
+  open_sales_count?: number;
+  overdue_sales_count?: number;
   overdue_installments_count: number;
   supplier_balances_owed: number;
   inventory_value_at_cost?: number; // masked if !canViewCost
   pending_discount_approvals: number;
   pending_return_approvals: number;
   followups_due_count: number;
-  revenue_vs_cash_series: { period: string; revenue: number; cash: number }[];
+  revenue_vs_cash_series: { date?: string; period: string; revenue: number; cash: number }[];
   best_selling_models: { model: string; units: number; revenue: number }[];
-  stock_by_status: { status: string; count: number }[];
+  stock_by_status: { status: string; count: number; value?: number }[];
 }
 
 export interface ReportDataDTO {

@@ -39,6 +39,7 @@ export function invalidateReturnsAndWarrantyQueries(
     qc.invalidateQueries({ queryKey: ['warranty', ids.warrantyId] });
   }
   qc.invalidateQueries({ queryKey: ['dashboard'] });
+  qc.invalidateQueries({ queryKey: ['reports'] });
   qc.invalidateQueries({ queryKey: ['audit-logs'] });
   qc.invalidateQueries({ queryKey: ['public-motorcycles'] });
 }

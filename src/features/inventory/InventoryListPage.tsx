@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import { Eye, Globe, Plus, Search, ShoppingBag } from 'lucide-react';
 import { appConfig } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate } from '@/lib/format';
+import { supabasePhotosService } from '@/services/supabase/photosService';
 import type { InventorySortField, MotorcycleDTO, MotorcycleStatus } from '@/types';
 import { useInventoryFilterOptions, useInventoryList } from './hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
@@ -94,6 +96,13 @@ export default function InventoryListPage() {
   const bikes = pagedResult?.items ?? [];
   const totalCount = pagedResult?.totalCount ?? 0;
 
+  const pageBikeIds = useMemo(() => bikes.map((b) => b.id), [bikes]);
+  const { data: coverPaths = {} } = useQuery({
+    queryKey: ['inventory-photo-covers', pageBikeIds],
+    queryFn: () => supabasePhotosService.listCoverPaths(pageBikeIds),
+    enabled: isSupabaseInventory && pageBikeIds.length > 0,
+  });
+
   const brands = useMemo(() => filterOptions?.brands ?? [], [filterOptions]);
   const locations = useMemo(() => filterOptions?.locations ?? [], [filterOptions]);
   const years = useMemo(() => filterOptions?.years ?? [], [filterOptions]);
@@ -142,7 +151,7 @@ export default function InventoryListPage() {
         <div className="flex items-center gap-3">
           <div className="h-11 w-16 shrink-0 overflow-hidden rounded-input border border-border">
             <BikeIllustration
-              photo={row.original.photos[0]}
+              photo={coverPaths[row.original.id] ?? row.original.photos[0]}
               bodyType={row.original.body_type}
               color={row.original.color}
             />
@@ -433,7 +442,7 @@ export default function InventoryListPage() {
             <div className="flex items-start gap-3">
               <div className="h-14 w-22 shrink-0 overflow-hidden rounded-input border border-border">
                 <BikeIllustration
-                  photo={b.photos[0]}
+                  photo={coverPaths[b.id] ?? b.photos[0]}
                   bodyType={b.body_type}
                   color={b.color}
                 />

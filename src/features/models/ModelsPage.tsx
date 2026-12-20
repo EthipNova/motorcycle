@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Ban, Edit, Plus, RotateCcw, Search, Upload } from 'lucide-react';
+import { Ban, Edit, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { appConfig } from '@/config/app';
 import { majorToMinor, minorToMajor } from '@/lib/format';
 import { ServiceError } from '@/services/mock/store';
 import { buildUpdateModelChanges } from '@/services/supabase/modelsMapper';
+import { supabasePhotosService } from '@/services/supabase/photosService';
 import type { BikeBodyType, Model } from '@/types';
 import { useModelMutations, useModels } from '@/features/inventory/hooks';
 import { BikeIllustration } from '@/components/common/BikeIllustration';
@@ -17,6 +19,7 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { ReasonDialog } from '@/components/common/ReasonDialog';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { DataTable } from '@/components/data-display/DataTable';
+import { PhotoPicker, type SelectedPhotoItem } from '@/components/forms/PhotoPicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -52,6 +55,7 @@ type ModelFormValues = z.infer<typeof modelSchema>;
 
 export default function ModelsPage() {
   const isSupabaseModels = appConfig.dataSources.models === 'supabase';
+  const qc = useQueryClient();
   const { data: modelsData, isLoading, isError, error, refetch } = useModels();
   const { createModel, updateModel, deactivateModel, reactivateModel } = useModelMutations();
 
@@ -60,6 +64,8 @@ export default function ModelsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<Model | null>(null);
   const [formServerError, setFormServerError] = useState<string | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [toggleTarget, setToggleTarget] = useState<{
     model: Model;
     action: 'deactivate' | 'reactivate';
@@ -99,6 +105,8 @@ export default function ModelsPage() {
   const openCreate = () => {
     setEditingModel(null);
     setFormServerError(null);
+    selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    setSelectedPhotos([]);
     form.reset({
       brand: '',
       name: '',
@@ -114,6 +122,8 @@ export default function ModelsPage() {
   const openEdit = (m: Model) => {
     setEditingModel(m);
     setFormServerError(null);
+    selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    setSelectedPhotos([]);
     const parts = m.photo.startsWith('bike:') ? m.photo.split(':') : [];
     form.reset({
       brand: m.brand,
@@ -142,12 +152,35 @@ export default function ModelsPage() {
       if (editingModel) {
         if (isSupabaseModels) {
           const minimalChanges = buildUpdateModelChanges(editingModel, basePayload);
-          if (Object.keys(minimalChanges).length === 0) {
+          const hasPhoto = selectedPhotos.length > 0;
+          if (Object.keys(minimalChanges).length === 0 && !hasPhoto) {
             toast.info('No changes to save.');
             setFormOpen(false);
             return;
           }
-          await updateModel.mutateAsync({ id: editingModel.id, patch: minimalChanges });
+          if (Object.keys(minimalChanges).length > 0) {
+            await updateModel.mutateAsync({ id: editingModel.id, patch: minimalChanges });
+          }
+          if (hasPhoto) {
+            setPhotoBusy(true);
+            try {
+              await supabasePhotosService.uploadAndSetModelPhoto(
+                editingModel.id,
+                selectedPhotos[0].file,
+              );
+              qc.invalidateQueries({ queryKey: ['models'] });
+              qc.invalidateQueries({ queryKey: ['inventory-lookups'] });
+              qc.invalidateQueries({ queryKey: ['motorcycles'] });
+              qc.invalidateQueries({ queryKey: ['motorcycle'] });
+              toast.success('Model photo updated.');
+            } catch (photoErr) {
+              toast.warning(
+                `Model updated, but photo failed to upload: ${photoErr instanceof Error ? photoErr.message : 'upload failed'}. You can retry by editing.`,
+              );
+            } finally {
+              setPhotoBusy(false);
+            }
+          }
         } else {
           await updateModel.mutateAsync({
             id: editingModel.id,
@@ -159,7 +192,25 @@ export default function ModelsPage() {
           });
         }
       } else if (isSupabaseModels) {
-        await createModel.mutateAsync(basePayload);
+        const created = await createModel.mutateAsync(basePayload);
+        if (selectedPhotos.length > 0 && created?.id) {
+          setPhotoBusy(true);
+          try {
+            await supabasePhotosService.uploadAndSetModelPhoto(
+              created.id,
+              selectedPhotos[0].file,
+            );
+            qc.invalidateQueries({ queryKey: ['models'] });
+            qc.invalidateQueries({ queryKey: ['inventory-lookups'] });
+            qc.invalidateQueries({ queryKey: ['motorcycles'] });
+          } catch (photoErr) {
+            toast.warning(
+              `Model created, but photo failed to upload: ${photoErr instanceof Error ? photoErr.message : 'upload failed'}. You can add it by editing.`,
+            );
+          } finally {
+            setPhotoBusy(false);
+          }
+        }
       } else {
         await createModel.mutateAsync({
           ...basePayload,
@@ -167,6 +218,8 @@ export default function ModelsPage() {
           photo: `bike:${values.body_type}:${values.color_preview}:side`,
         });
       }
+      selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      setSelectedPhotos([]);
       setFormOpen(false);
     } catch (err) {
       if (err instanceof ServiceError && (err.code === '23505' || err.field === 'name')) {
@@ -515,37 +568,70 @@ export default function ModelsPage() {
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label>Model Photo</Label>
-                {isSupabaseModels && (
-                  <Button type="button" size="sm" variant="outline" disabled>
-                    <Upload className="h-3.5 w-3.5" />
-                    Upload Photo
+                <Label>Model Photo (Optional)</Label>
+                {isSupabaseModels && editingModel?.photo && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="text-danger hover:text-danger"
+                    disabled={photoBusy}
+                    onClick={async () => {
+                      if (!editingModel) return;
+                      setPhotoBusy(true);
+                      try {
+                        await supabasePhotosService.clearModelPhoto(editingModel.id);
+                        setEditingModel({ ...editingModel, photo: '' });
+                        qc.invalidateQueries({ queryKey: ['models'] });
+                        qc.invalidateQueries({ queryKey: ['inventory-lookups'] });
+                        qc.invalidateQueries({ queryKey: ['motorcycles'] });
+                        qc.invalidateQueries({ queryKey: ['motorcycle'] });
+                        toast.success('Model photo removed.');
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Unable to remove photo.');
+                      } finally {
+                        setPhotoBusy(false);
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove Photo
                   </Button>
                 )}
               </div>
-              {isSupabaseModels && (
-                <p className="text-xs text-muted-foreground">
-                  File uploads are not connected yet
-                </p>
-              )}
               <div className="overflow-hidden rounded-input border border-border h-32">
                 <BikeIllustration
-                  photo={editingModel?.photo}
+                  photo={selectedPhotos[0]?.previewUrl ?? editingModel?.photo}
                   bodyType={form.watch('body_type')}
                   color={form.watch('color_preview')}
                 />
               </div>
+              {isSupabaseModels && (
+                <PhotoPicker
+                  items={selectedPhotos}
+                  onChange={setSelectedPhotos}
+                  maxFiles={1}
+                  disabled={photoBusy || createModel.isPending || updateModel.isPending}
+                  label={editingModel?.photo ? 'Replace Photo (Optional)' : 'Upload Photo (Optional)'}
+                  helperText="Single JPG, PNG, or WebP (max 5 MB). Used as fallback photo for bikes of this model."
+                />
+              )}
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={photoBusy}
+                onClick={() => setFormOpen(false)}
+              >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={createModel.isPending || updateModel.isPending}
+                disabled={photoBusy || createModel.isPending || updateModel.isPending}
               >
-                {editingModel ? 'Save Changes' : 'Create Model'}
+                {photoBusy ? 'Uploading Photo...' : editingModel ? 'Save Changes' : 'Create Model'}
               </Button>
             </DialogFooter>
           </form>

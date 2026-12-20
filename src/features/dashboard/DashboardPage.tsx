@@ -12,14 +12,22 @@ import {
 } from 'lucide-react';
 import { usePortalUser } from '@/hooks/useAuth';
 import { services } from '@/services';
+import { ServiceError } from '@/services/mock/store';
 import { Money, type FormulaKey } from '@/components/common/Money';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ErrorState, PageSkeleton } from '@/components/common/StateViews';
 import { StatusBadge } from '@/components/common/StatusBadge';
-import { DateRangeFilter, resolvePresetDates, type DatePreset } from '@/components/forms/DateRangeFilter';
+import {
+  DateRangeFilter,
+  resolvePresetDates,
+  validateDateRange,
+  type DatePreset,
+} from '@/components/forms/DateRangeFilter';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import ForbiddenPage from '@/features/auth/ForbiddenPage';
+import { DASHBOARD_MAX_DAYS } from '@/services/supabase/dashboardService';
 
 const DashboardCharts = lazy(() => import('./DashboardCharts'));
 
@@ -80,20 +88,74 @@ export default function DashboardPage() {
     endDate?: string;
   }>(() => ({ preset: 'month', ...resolvePresetDates('month') }));
 
-  const { data, isLoading, isError, refetch } = useQuery({
+  const dateValidationError = validateDateRange(dateRange.startDate, dateRange.endDate, {
+    maxDays: DASHBOARD_MAX_DAYS,
+    requireBoth: true,
+  });
+
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['dashboard', actor.id, actor.role, dateRange.startDate, dateRange.endDate],
     queryFn: () =>
       services.reports.getDashboardSummary(actor, {
         startDate: dateRange.startDate,
         endDate: dateRange.endDate,
       }),
+    enabled: !dateValidationError,
   });
+
+  const serverDateRangeError =
+    error instanceof ServiceError && error.field === 'date_range' ? error.message : null;
+  const displayedDateError = dateValidationError ?? serverDateRangeError;
 
   const firstLoadAnim = !hasAnimatedKpisOnce && Boolean(data);
   const animatedBikesSold = useCountUpOnce(data?.bikes_sold ?? 0, firstLoadAnim);
 
-  if (isLoading) return <PageSkeleton rows={4} />;
-  if (isError || !data) return <ErrorState onRetry={() => refetch()} />;
+  if (error instanceof ServiceError && (error.status === 403 || error.code === '42501')) {
+    return <ForbiddenPage />;
+  }
+
+  const headerNode = (
+    <PageHeader
+      title="Executive Dashboard"
+      description="Real-time dealership performance matching Reports. Hover any info icon to inspect exact financial formulas."
+      actions={
+        <DateRangeFilter
+          preset={dateRange.preset}
+          startDate={dateRange.startDate}
+          endDate={dateRange.endDate}
+          hideAllTime
+          maxDays={DASHBOARD_MAX_DAYS}
+          error={displayedDateError}
+          onChange={setDateRange}
+        />
+      }
+    />
+  );
+
+  if (!dateValidationError && isLoading) {
+    return (
+      <div className="space-y-6">
+        {headerNode}
+        <PageSkeleton rows={4} />
+      </div>
+    );
+  }
+
+  if (isError && !serverDateRangeError) {
+    return (
+      <div className="space-y-6">
+        {headerNode}
+        <ErrorState
+          message={error instanceof Error ? error.message : undefined}
+          onRetry={() => refetch()}
+        />
+      </div>
+    );
+  }
+
+  if (!data) {
+    return <div className="space-y-6">{headerNode}</div>;
+  }
 
   const kpiCards: {
     label: string;
@@ -104,27 +166,40 @@ export default function DashboardPage() {
     {
       label: 'Bikes Sold',
       value: <span className="tabular-nums">{animatedBikesSold}</span>,
-      sub: 'Completed, non-returned units in period',
+      sub: 'Completed sales dated by final payment',
       icon: <Bike className="h-4 w-4 text-ember" />,
     },
     {
       label: 'Revenue',
       value: <CountUpMoney amount={data.revenue} formulaKey="revenue" enabled={firstLoadAnim} />,
-      sub: 'Recognized on sold units',
+      sub: 'Completed, non-returned sales in period',
       icon: <TrendingUp className="h-4 w-4 text-info" />,
     },
     {
       label: 'Cash Collected',
-      value: <CountUpMoney amount={data.cash_collected} formulaKey="cashCollected" enabled={firstLoadAnim} />,
-      sub: 'Payments minus refunds',
+      value: (
+        <CountUpMoney
+          amount={data.cash_collected}
+          formulaKey="cashCollected"
+          enabled={firstLoadAnim}
+        />
+      ),
+      sub: 'Payments received minus refunds',
       icon: <CreditCard className="h-4 w-4 text-success" />,
     },
     ...(data.gross_profit !== undefined
       ? [
           {
             label: 'Gross Profit',
-            value: <CountUpMoney amount={data.gross_profit} formulaKey="grossProfit" enabled={firstLoadAnim} />,
-            sub: 'Final price minus bike cost',
+            value: (
+              <CountUpMoney
+                amount={data.gross_profit}
+                formulaKey="grossProfit"
+                enabled={firstLoadAnim}
+                className={data.gross_profit < 0 ? 'text-danger' : 'text-success'}
+              />
+            ),
+            sub: 'Final price minus bike cost at sale',
             icon: <TrendingUp className="h-4 w-4 text-success" />,
           },
         ]
@@ -141,7 +216,7 @@ export default function DashboardPage() {
                 className={data.net_profit < 0 ? 'text-danger' : 'text-success'}
               />
             ),
-            sub: 'Gross profit minus expenses',
+            sub: 'Gross profit minus non-voided expenses',
             icon: <TrendingUp className="h-4 w-4 text-success" />,
           },
         ]
@@ -149,11 +224,11 @@ export default function DashboardPage() {
     {
       label: 'Expenses',
       value: <CountUpMoney amount={data.expenses} formulaKey="expenses" enabled={firstLoadAnim} />,
-      sub: 'Active operating costs',
+      sub: 'Non-voided expenses in period',
       icon: <Wallet className="h-4 w-4 text-warning" />,
     },
     {
-      label: 'Customer Balances Owed',
+      label: 'Customer Balances Owed (As of today)',
       value: (
         <CountUpMoney
           amount={data.outstanding_customer_balances}
@@ -162,15 +237,20 @@ export default function DashboardPage() {
         />
       ),
       sub: (
-        <span className="inline-flex items-center gap-1.5">
-          {data.overdue_installments_count} overdue installments
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span>
+            {data.overdue_sales_count !== undefined
+              ? `${data.overdue_sales_count} overdue sale(s) · `
+              : ''}
+            {data.overdue_installments_count} overdue installment(s)
+          </span>
           {data.overdue_installments_count > 0 && <StatusBadge status="Overdue" />}
         </span>
       ),
       icon: <AlertTriangle className="h-4 w-4 text-danger" />,
     },
     {
-      label: 'Supplier Balances Owed',
+      label: 'Supplier Balances Owed (As of today)',
       value: (
         <CountUpMoney
           amount={data.supplier_balances_owed}
@@ -178,13 +258,13 @@ export default function DashboardPage() {
           enabled={firstLoadAnim}
         />
       ),
-      sub: 'Unpaid purchase orders',
+      sub: 'Non-cancelled unpaid purchase orders',
       icon: <Wallet className="h-4 w-4 text-muted-foreground" />,
     },
     ...(data.inventory_value_at_cost !== undefined
       ? [
           {
-            label: 'Inventory Value (At Cost)',
+            label: 'Inventory Value at Cost (As of today)',
             value: (
               <CountUpMoney
                 amount={data.inventory_value_at_cost}
@@ -206,18 +286,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Executive Dashboard"
-        description="Real-time dealership performance. Hover any info icon to inspect exact financial formulas."
-        actions={
-          <DateRangeFilter
-            preset={dateRange.preset}
-            startDate={dateRange.startDate}
-            endDate={dateRange.endDate}
-            onChange={setDateRange}
-          />
-        }
-      />
+      {headerNode}
 
       {hasAlerts && (
         <Card className="border-ember/30 bg-ember-tint/40 p-4">
@@ -255,11 +324,11 @@ export default function DashboardPage() {
         {kpiCards.map((kpi) => (
           <Card key={kpi.label} className="card-hover">
             <CardContent className="pt-5 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {kpi.label}
                 </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-input bg-slate-100">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-input bg-slate-100">
                   {kpi.icon}
                 </div>
               </div>

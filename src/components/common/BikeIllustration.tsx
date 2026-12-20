@@ -1,3 +1,5 @@
+import { isStoragePhotoPath } from '@/lib/imageUpload';
+import { getBikePhotoPublicUrl } from '@/services/supabase/photosService';
 import { cn } from '@/lib/utils';
 import type { BikeBodyType } from '@/types';
 
@@ -19,7 +21,25 @@ function resolveColor(colorName: string): { primary: string; shade: string } {
 
 function parsePhotoToken(src?: string, fallbackBody: BikeBodyType = 'sport', fallbackColor = 'Ember Orange') {
   if (!src) return { isCustomUrl: false, body: fallbackBody, color: fallbackColor, angle: 'side' as const };
-  if (src.startsWith('data:') || src.startsWith('http') || src.startsWith('/')) {
+  if (isStoragePhotoPath(src)) {
+    try {
+      return {
+        isCustomUrl: true,
+        url: getBikePhotoPublicUrl(src),
+        body: fallbackBody,
+        color: fallbackColor,
+        angle: 'side' as const,
+      };
+    } catch {
+      return { isCustomUrl: false, body: fallbackBody, color: fallbackColor, angle: 'side' as const };
+    }
+  }
+  if (
+    src.startsWith('data:') ||
+    src.startsWith('blob:') ||
+    src.startsWith('http') ||
+    src.startsWith('/')
+  ) {
     return { isCustomUrl: true, url: src, body: fallbackBody, color: fallbackColor, angle: 'side' as const };
   }
   if (src.startsWith('bike:')) {

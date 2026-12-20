@@ -1,7 +1,12 @@
 import {
   appConfig,
+  isAuditSupabaseEnabled,
+  isDashboardSupabaseEnabled,
+  isExpensesSupabaseEnabled,
   isPurchasingSupabaseEnabled,
+  isReportsSupabaseEnabled,
   isReturnsSupabaseEnabled,
+  isUsersSupabaseEnabled,
 } from '@/config/app';
 import type { SafeUser } from '@/types';
 import type { AuthService, OrnixServices } from './api';
@@ -36,6 +41,16 @@ const loadSupabaseWarranties = () =>
   import('./supabase/returnsAndWarrantyService').then((m) => m.supabaseWarrantyService);
 const loadSupabasePurchasing = () =>
   import('./supabase/purchasingService').then((m) => m.supabasePurchasingService);
+const loadSupabaseExpenses = () =>
+  import('./supabase/adminModulesService').then((m) => m.supabaseExpenseService);
+const loadSupabaseReports = () =>
+  import('./supabase/adminModulesService').then((m) => m.supabaseReportService);
+const loadSupabaseUsers = () =>
+  import('./supabase/adminModulesService').then((m) => m.supabaseUserService);
+const loadSupabaseDashboard = () =>
+  import('./supabase/dashboardService').then((m) => m.supabaseDashboardService);
+const loadSupabaseAudit = () =>
+  import('./supabase/adminModulesService').then((m) => m.supabaseAuditService);
 const loadActorBridge = () =>
   import('./mock/actorBridge').then((m) => m.bridgeActorForMock);
 const loadPublic = () => import('./mock/impl/publicService').then((m) => m.mockPublicService);
@@ -488,25 +503,122 @@ const hybridServices: OrnixServices = {
         : withBridgedActor(actor, loadPur, (a, m) => m.mockPurchasingService.receiveBike(a, bikeId, input)),
   },
   expenses: {
-    list: (actor, filters) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.list(a, filters)),
-    create: (actor, input) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.create(a, input)),
-    voidExpense: (actor, id, reason) => withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.voidExpense(a, id, reason)),
+    list: (actor, filters) =>
+      isExpensesSupabaseEnabled()
+        ? loadSupabaseExpenses().then((s) => s.list(actor, filters))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.list(a, filters)),
+    listPaged: (actor, params) =>
+      isExpensesSupabaseEnabled()
+        ? loadSupabaseExpenses().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.listPaged(a, params)),
+    getSummary: (actor, params) =>
+      isExpensesSupabaseEnabled()
+        ? loadSupabaseExpenses().then((s) => s.getSummary(actor, params))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.getSummary(a, params)),
+    create: (actor, input) =>
+      isExpensesSupabaseEnabled()
+        ? loadSupabaseExpenses().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.create(a, input)),
+    voidExpense: (actor, id, reason) =>
+      isExpensesSupabaseEnabled()
+        ? loadSupabaseExpenses().then((s) => s.voidExpense(actor, id, reason))
+        : withBridgedActor(actor, loadPur, (a, m) => m.mockExpenseService.voidExpense(a, id, reason)),
   },
   reports: {
-    getDashboardSummary: (actor, period) => withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getDashboardSummary(a, period)),
-    getReports: (actor, filters) => withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReports(a, filters)),
+    getDashboardSummary: (actor, period) =>
+      isDashboardSupabaseEnabled()
+        ? loadSupabaseDashboard().then((s) => s.getDashboardSummary(period))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getDashboardSummary(a, period)),
+    getReports: (actor, filters) =>
+      withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReports(a, filters)),
+    getReportsAccess: (actor) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getReportsAccess(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReportsAccess(a)),
+    getSalesReport: (actor, params) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getSalesReport(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getSalesReport(a, params)),
+    getCashReport: (actor, params) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getCashReport(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getCashReport(a, params)),
+    getReceivablesReport: (actor) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getReceivablesReport(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReceivablesReport(a)),
+    getPayablesReport: (actor) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getPayablesReport(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getPayablesReport(a)),
+    getExpensesReport: (actor, params) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getExpensesReport(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getExpensesReport(a, params)),
+    getProfitReport: (actor, params) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getProfitReport(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getProfitReport(a, params)),
+    getStockReport: (actor) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getStockReport(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getStockReport(a)),
+    getReportModelOptions: (actor) =>
+      isReportsSupabaseEnabled()
+        ? loadSupabaseReports().then((s) => s.getReportModelOptions(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockDashboardAndReportService.getReportModelOptions(a)),
   },
   users: {
-    list: (actor) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.list(a)),
-    create: (actor, input) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.create(a, input)),
-    updateRole: (actor, userId, role, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.updateRole(a, userId, role, reason)),
-    deactivate: (actor, userId, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.deactivate(a, userId, reason)),
-    reactivate: (actor, userId, reason) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.reactivate(a, userId, reason)),
-    resetPassword: (actor, userId, newPassword) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.resetPassword(a, userId, newPassword)),
-    listSalesReps: (actor) => withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.listSalesReps(a)),
+    list: (actor) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.list(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.list(a)),
+    listPaged: (actor, params) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.listPaged(a, params)),
+    create: (actor, input) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.create(actor, input))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.create(a, input)),
+    updateUser: (actor, userId, patch) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.updateUser(actor, userId, patch))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.updateUser(a, userId, patch)),
+    updateRole: (actor, userId, role, reason) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.updateRole(actor, userId, role, reason))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.updateRole(a, userId, role, reason)),
+    deactivate: (actor, userId, reason) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.deactivate(actor, userId, reason))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.deactivate(a, userId, reason)),
+    reactivate: (actor, userId, reason) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.reactivate(actor, userId, reason))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.reactivate(a, userId, reason)),
+    resetPassword: (actor, userId, newPassword) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.resetPassword(actor, userId, newPassword))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.resetPassword(a, userId, newPassword)),
+    listSalesReps: (actor) =>
+      isUsersSupabaseEnabled()
+        ? loadSupabaseUsers().then((s) => s.listSalesReps(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockUserService.listSalesReps(a)),
   },
   audit: {
-    list: (actor, filters) => withBridgedActor(actor, loadAdm, (a, m) => m.mockAuditService.list(a, filters)),
+    list: (actor, filters) =>
+      isAuditSupabaseEnabled()
+        ? loadSupabaseAudit().then((s) => s.list(actor, filters))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockAuditService.list(a, filters)),
+    listPaged: (actor, params) =>
+      isAuditSupabaseEnabled()
+        ? loadSupabaseAudit().then((s) => s.listPaged(actor, params))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockAuditService.listPaged(a, params)),
+    getFilters: (actor) =>
+      isAuditSupabaseEnabled()
+        ? loadSupabaseAudit().then((s) => s.getFilters(actor))
+        : withBridgedActor(actor, loadAdm, (a, m) => m.mockAuditService.getFilters(a)),
   },
 };
 

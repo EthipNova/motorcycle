@@ -165,6 +165,7 @@ export function useMotorcycleMutations() {
     qc.invalidateQueries({ queryKey: ['suppliers'] });
     qc.invalidateQueries({ queryKey: ['supplier'] });
     qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['reports'] });
     qc.invalidateQueries({ queryKey: ['audit-logs'] });
   };
 

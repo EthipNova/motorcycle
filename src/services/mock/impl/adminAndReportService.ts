@@ -15,8 +15,8 @@ import {
   getCompletedSoldSales,
   isDateInPeriod,
 } from '@/lib/finance';
-import { daysSince } from '@/lib/format';
-import { isPasswordStrong } from '@/lib/password';
+import { formatAddisAbabaDateISO, daysSince } from '@/lib/format';
+import { getPasswordValidationError, isPasswordStrong } from '@/lib/password';
 import type {
   AuditService,
   DashboardAndReportService,
@@ -24,7 +24,9 @@ import type {
 } from '@/services/api';
 import type {
   DashboardSummaryDTO,
+  ExpenseCategory,
   ReportDataDTO,
+  ReportKey,
   SafeUser,
   SupplierListDTO,
   User,
@@ -399,6 +401,322 @@ export const mockDashboardAndReportService: DashboardAndReportService = {
       },
     };
   },
+
+  async getReportsAccess(actor) {
+    const canProfit = permissions.canViewProfit(actor.role);
+    const canCost = permissions.canViewCost(actor.role);
+    let reports: ReportKey[] = [];
+    if (actor.role === 'owner') {
+      reports = ['sales', 'cash', 'receivables', 'payables', 'expenses', 'profit', 'stock'];
+    } else if (actor.role === 'manager') {
+      reports = ['sales', 'cash', 'receivables', 'payables', 'expenses', 'stock'];
+      if (canProfit) reports.splice(5, 0, 'profit');
+    } else if (actor.role === 'cashier') {
+      reports = ['sales', 'cash', 'receivables', 'payables', 'expenses'];
+    } else if (actor.role === 'storekeeper') {
+      reports = ['stock'];
+    }
+    return {
+      role: actor.role,
+      reports,
+      can_see_profit: canProfit,
+      can_see_inventory_value: canCost,
+    };
+  },
+
+  async getSalesReport(actor, params) {
+    const db = getDb();
+    const period = { startDate: params.startDate, endDate: params.endDate };
+    const canProfit = permissions.canViewProfit(actor.role);
+    const sold = getCompletedSoldSales(db.sales, db.returns, period).filter((s) => {
+      if (params.soldBy && s.sold_by !== params.soldBy) return false;
+      const b = db.motorcycles.find((bk) => bk.id === s.motorcycle_id);
+      const m = b ? db.models.find((mdl) => mdl.id === b.model_id) : undefined;
+      if (params.brand && m?.brand !== params.brand) return false;
+      if (params.modelId && b?.model_id !== params.modelId) return false;
+      return true;
+    });
+    const revenue = sold.reduce((s, x) => s + x.final_price, 0);
+    const discountTotal = sold.reduce((s, x) => s + x.discount, 0);
+    const costTotal = sold.reduce((s, x) => s + x.bike_cost_at_sale, 0);
+    const grossProfit = revenue - costTotal;
+    const byModelMap = new Map<string, { brand: string; model_name: string; units: number; revenue: number; gross_profit: number }>();
+    const byEmpMap = new Map<string, { sold_by: string; sold_by_name: string; units: number; revenue: number; gross_profit: number }>();
+    const byDayMap = new Map<string, { date: string; bikes: number; revenue: number }>();
+    const rows = sold.map((s) => {
+      const b = db.motorcycles.find((bk) => bk.id === s.motorcycle_id);
+      const m = b ? db.models.find((mdl) => mdl.id === b.model_id) : undefined;
+      const c = db.customers.find((cu) => cu.id === s.customer_id);
+      const u = db.users.find((us) => us.id === s.sold_by);
+      const soldOn = (s.completed_at ?? s.created_at).slice(0, 10);
+      const modelKey = `${m?.brand ?? ''}|${m?.name ?? ''}`;
+      const mc = byModelMap.get(modelKey) ?? { brand: m?.brand ?? '', model_name: m?.name ?? 'Model', units: 0, revenue: 0, gross_profit: 0 };
+      mc.units += 1; mc.revenue += s.final_price; mc.gross_profit += s.final_price - s.bike_cost_at_sale;
+      byModelMap.set(modelKey, mc);
+      const ec = byEmpMap.get(s.sold_by) ?? { sold_by: s.sold_by, sold_by_name: u?.name ?? 'Staff', units: 0, revenue: 0, gross_profit: 0 };
+      ec.units += 1; ec.revenue += s.final_price; ec.gross_profit += s.final_price - s.bike_cost_at_sale;
+      byEmpMap.set(s.sold_by, ec);
+      const dc = byDayMap.get(soldOn) ?? { date: soldOn, bikes: 0, revenue: 0 };
+      dc.bikes += 1; dc.revenue += s.final_price;
+      byDayMap.set(soldOn, dc);
+      return {
+        sale_id: s.id,
+        sale_no: s.sale_no,
+        sold_on: soldOn,
+        customer_name: c?.full_name ?? '',
+        brand: m?.brand ?? '',
+        model_name: m?.name ?? '',
+        vin: b?.vin ?? '',
+        sold_by_name: u?.name ?? 'Staff',
+        list_price: s.list_price,
+        discount: s.discount,
+        final_price: s.final_price,
+        bike_cost: canProfit ? s.bike_cost_at_sale : null,
+        gross_profit: canProfit ? s.final_price - s.bike_cost_at_sale : null,
+      };
+    });
+    return {
+      totals: {
+        bikes_sold: sold.length,
+        revenue,
+        discount_total: discountTotal,
+        cost_total: canProfit ? costTotal : null,
+        gross_profit: canProfit ? grossProfit : null,
+      },
+      by_day: Array.from(byDayMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      by_model: Array.from(byModelMap.values()).map((x) => ({ ...x, gross_profit: canProfit ? x.gross_profit : null })),
+      by_employee: Array.from(byEmpMap.values()).map((x) => ({ ...x, gross_profit: canProfit ? x.gross_profit : null })),
+      rows,
+      rows_truncated: false,
+    };
+  },
+
+  async getCashReport(_actor, params) {
+    const db = getDb();
+    const period = { startDate: params.startDate, endDate: params.endDate };
+    const pays = db.payments.filter((p) => isDateInPeriod(p.paid_at, period));
+    let received = 0;
+    let refunds = 0;
+    const byMethod = new Map<string, { method: 'cash' | 'bank' | 'mobile'; received: number; refunds: number; net: number }>();
+    const byDay = new Map<string, { date: string; received: number; refunds: number; net: number }>();
+    for (const p of pays) {
+      if (p.amount >= 0) received += p.amount;
+      else refunds += Math.abs(p.amount);
+      const mc = byMethod.get(p.method) ?? { method: p.method, received: 0, refunds: 0, net: 0 };
+      if (p.amount >= 0) mc.received += p.amount; else mc.refunds += Math.abs(p.amount);
+      mc.net = mc.received - mc.refunds;
+      byMethod.set(p.method, mc);
+      const day = p.paid_at.slice(0, 10);
+      const dc = byDay.get(day) ?? { date: day, received: 0, refunds: 0, net: 0 };
+      if (p.amount >= 0) dc.received += p.amount; else dc.refunds += Math.abs(p.amount);
+      dc.net = dc.received - dc.refunds;
+      byDay.set(day, dc);
+    }
+    return {
+      totals: { received, refunds, cash_collected: received - refunds, payments_count: pays.length },
+      by_method: Array.from(byMethod.values()),
+      by_day: Array.from(byDay.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      rows: pays.map((p) => {
+        const s = db.sales.find((sal) => sal.id === p.sale_id);
+        const c = s ? db.customers.find((cu) => cu.id === s.customer_id) : undefined;
+        const u = db.users.find((us) => us.id === p.received_by);
+        return {
+          receipt_no: p.receipt_no,
+          paid_on: p.paid_at.slice(0, 10),
+          sale_no: s?.sale_no ?? '',
+          customer_name: c?.full_name ?? '',
+          method: p.method,
+          reference_no: p.reference_no ?? null,
+          amount: p.amount,
+          is_refund: p.is_refund,
+          received_by_name: u?.name ?? 'Staff',
+        };
+      }),
+      rows_truncated: false,
+    };
+  },
+
+  async getReceivablesReport() {
+    const db = getDb();
+    const open = db.sales.filter((s) => s.status !== 'Cancelled' && calcCustomerOwes(s, db.payments, db.returns) > 0);
+    const rows = open.map((s) => {
+      const c = db.customers.find((cu) => cu.id === s.customer_id);
+      const b = db.motorcycles.find((bk) => bk.id === s.motorcycle_id);
+      const m = b ? db.models.find((mdl) => mdl.id === b.model_id) : undefined;
+      const paid = calcSaleNetPayments(s.id, db.payments);
+      const balance = calcCustomerOwes(s, db.payments, db.returns);
+      return {
+        sale_id: s.id,
+        sale_no: s.sale_no,
+        customer_name: c?.full_name ?? '',
+        customer_phone: c?.phone ?? null,
+        brand: m?.brand ?? '',
+        model_name: m?.name ?? '',
+        vin: b?.vin ?? '',
+        final_price: s.final_price,
+        paid,
+        balance,
+        status: s.status.toLowerCase(),
+        payment_plan: s.plan_type ?? null,
+        discount_approval: s.discount_approval_status.toLowerCase(),
+        overdue_installments: 0,
+        next_due_date: null,
+        created_on: s.created_at.slice(0, 10),
+      };
+    });
+    return {
+      totals: {
+        total_outstanding: rows.reduce((sum, r) => sum + r.balance, 0),
+        open_sales: rows.length,
+        overdue_sales: 0,
+        overdue_installments: countOverdueInstallments(db.sales, db.payments),
+      },
+      rows,
+      rows_truncated: false,
+    };
+  },
+
+  async getPayablesReport() {
+    const db = getDb();
+    const pos = db.purchase_orders.filter((p) => p.status !== 'Cancelled');
+    const supMap = new Map<string, { supplier_id: string; supplier_name: string; balance: number }>();
+    const rows = pos.map((p) => {
+      const sup = db.suppliers.find((s) => s.id === p.supplier_id);
+      const total = calcPOTotal(p);
+      const paid = db.supplier_payments.filter((sp) => sp.po_id === p.id).reduce((s, sp) => s + sp.amount, 0);
+      const balance = Math.max(0, total - paid);
+      if (balance > 0) {
+        const cur = supMap.get(p.supplier_id) ?? { supplier_id: p.supplier_id, supplier_name: sup?.name ?? 'Supplier', balance: 0 };
+        cur.balance += balance;
+        supMap.set(p.supplier_id, cur);
+      }
+      return {
+        po_id: p.id,
+        po_number: p.po_number,
+        supplier_name: sup?.name ?? 'Supplier',
+        order_date: p.ordered_at.slice(0, 10),
+        status: p.status.toLowerCase(),
+        total,
+        paid,
+        balance,
+      };
+    }).filter((r) => r.balance > 0);
+    return {
+      totals: {
+        total_payable: rows.reduce((s, r) => s + r.balance, 0),
+        open_orders: rows.length,
+        suppliers: supMap.size,
+      },
+      by_supplier: Array.from(supMap.values()),
+      rows,
+      rows_truncated: false,
+    };
+  },
+
+  async getExpensesReport(_actor, params) {
+    const db = getDb();
+    const period = { startDate: params.startDate, endDate: params.endDate };
+    const inPeriod = db.expenses.filter((e) => {
+      if (params.category && e.category !== params.category) return false;
+      return isDateInPeriod(e.date, period);
+    });
+    const active = inPeriod.filter((e) => e.status === 'Active');
+    const catMap = new Map<ExpenseCategory, { category: ExpenseCategory; total: number; count: number }>();
+    const dayMap = new Map<string, { date: string; total: number }>();
+    for (const e of active) {
+      const cc = catMap.get(e.category) ?? { category: e.category, total: 0, count: 0 };
+      cc.total += e.amount; cc.count += 1;
+      catMap.set(e.category, cc);
+      const dc = dayMap.get(e.date) ?? { date: e.date, total: 0 };
+      dc.total += e.amount;
+      dayMap.set(e.date, dc);
+    }
+    return {
+      totals: {
+        total: active.reduce((s, e) => s + e.amount, 0),
+        count: active.length,
+        voided_count: inPeriod.filter((e) => e.status === 'Voided').length,
+      },
+      by_category: Array.from(catMap.values()),
+      by_day: Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      rows: active.map((e) => ({
+        id: e.id,
+        expense_date: e.date,
+        category: e.category,
+        amount: e.amount,
+        note: e.note,
+        recorded_by_name: db.users.find((u) => u.id === e.recorded_by)?.name ?? 'Staff',
+      })),
+      rows_truncated: false,
+    };
+  },
+
+  async getProfitReport(actor, params) {
+    assertPermission(permissions.canViewProfit(actor.role), 'This report is not available for your role.');
+    const db = getDb();
+    const period = { startDate: params.startDate, endDate: params.endDate };
+    const sold = getCompletedSoldSales(db.sales, db.returns, period);
+    const revenue = calcRevenue(sold, db.returns, period);
+    const cost = sold.reduce((s, x) => s + x.bike_cost_at_sale, 0);
+    const grossProfit = revenue - cost;
+    const expenses = calcExpensesTotal(db.expenses, period);
+    return {
+      totals: {
+        revenue,
+        cost_of_bikes: cost,
+        gross_profit: grossProfit,
+        expenses,
+        net_profit: grossProfit - expenses,
+      },
+      by_day: [],
+    };
+  },
+
+  async getStockReport(actor) {
+    const db = getDb();
+    const canCost = permissions.canViewCost(actor.role);
+    const canPrice = permissions.canViewPrices(actor.role);
+    const bikes = db.motorcycles;
+    const today = formatAddisAbabaDateISO();
+    const rows = bikes.map((b) => {
+      const m = db.models.find((mdl) => mdl.id === b.model_id);
+      return {
+        vin: b.vin,
+        brand: m?.brand ?? '',
+        model_name: m?.name ?? '',
+        color: b.color,
+        year: b.year,
+        status: b.status.toLowerCase().replace(/\s+/g, '_'),
+        location: b.location,
+        arrived_on: b.arrived_on ?? null,
+        days_in_stock: b.arrived_on ? daysSince(b.arrived_on, parseISO(today)) : null,
+        list_price: canPrice ? b.list_price : null,
+        cost: canCost ? b.cost : null,
+      };
+    });
+    return {
+      totals: {
+        bikes: bikes.length,
+        in_stock: bikes.filter((b) => b.status === 'In Stock').length,
+        reserved: bikes.filter((b) => b.status === 'Reserved').length,
+        in_transit: bikes.filter((b) => b.status === 'In Transit').length,
+        ordered: bikes.filter((b) => b.status === 'Ordered').length,
+        workshop: bikes.filter((b) => b.status === 'Workshop').length,
+        returned: bikes.filter((b) => b.status === 'Returned').length,
+        inventory_value: canCost ? calcInventoryValue(bikes) : null,
+      },
+      by_status: [],
+      by_location: [],
+      aging: [],
+      rows,
+      rows_truncated: false,
+    };
+  },
+
+  async getReportModelOptions() {
+    const db = getDb();
+    return db.models.map((m) => ({ id: m.id, brand: m.brand, name: m.name }));
+  },
 };
 
 export const mockUserService: UserService = {
@@ -407,6 +725,29 @@ export const mockUserService: UserService = {
     assertPermission(permissions.canManageUsers(actor.role), 'Only Owner can manage users.');
     const db = getDb();
     return db.users.map(toSafeUser);
+  },
+
+  async listPaged(actor, params) {
+    await simulateLatency(150, 260);
+    assertPermission(permissions.canManageUsers(actor.role), 'Only Owner can manage users.');
+    const db = getDb();
+    let list = db.users.map(toSafeUser);
+    if (params?.role) list = list.filter((u) => u.role === params.role);
+    if (params?.status === 'active') list = list.filter((u) => u.status === 'active');
+    if (params?.status === 'deactivated') list = list.filter((u) => u.status === 'deactivated');
+    if (params?.search?.trim()) {
+      const q = params.search.trim().toLowerCase();
+      list = list.filter(
+        (u) =>
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.phone.toLowerCase().includes(q),
+      );
+    }
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 15);
+    const start = page * pageSize;
+    return { items: list.slice(start, start + pageSize), totalCount: list.length, page, pageSize };
   },
 
   async listSalesReps(actor) {
@@ -423,12 +764,13 @@ export const mockUserService: UserService = {
     assertPermission(permissions.canManageUsers(actor.role));
     const db = getDb();
     const emailClean = input.email.trim().toLowerCase();
-    const usernameClean = input.username.trim().toLowerCase();
+    const usernameClean = (input.username?.trim() || emailClean.split('@')[0] || '').toLowerCase();
     if (db.users.some((u) => u.email.toLowerCase() === emailClean || u.username.toLowerCase() === usernameClean)) {
       throw new ServiceError('Email or username already exists.', 409);
     }
-    if (!isPasswordStrong(input.password)) {
-      throw new ServiceError('Password does not meet minimum strength requirements.', 400);
+    const pwErr = getPasswordValidationError(input.password);
+    if (pwErr) {
+      throw new ServiceError(pwErr, 400, '23514', 'password');
     }
 
     const user: User = {
@@ -449,6 +791,33 @@ export const mockUserService: UserService = {
       record_id: user.id,
       old_value: null,
       new_value: { name: user.name, email: user.email, role: user.role },
+    });
+    saveDb(db);
+    return toSafeUser(user);
+  },
+
+  async updateUser(actor, userId, patch) {
+    await simulateLatency(180, 300);
+    assertPermission(permissions.canManageUsers(actor.role));
+    const db = getDb();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) throw new ServiceError('User not found.', 404);
+    if (patch.role !== undefined && user.role === 'owner' && patch.role !== 'owner') {
+      const activeOwners = db.users.filter((u) => u.role === 'owner' && u.status === 'active');
+      if (activeOwners.length <= 1) {
+        throw new ServiceError('Cannot downgrade the last active Owner account.', 400);
+      }
+    }
+    const oldVal = { name: user.name, phone: user.phone, role: user.role };
+    if (patch.name !== undefined) user.name = patch.name.trim();
+    if (patch.phone !== undefined) user.phone = patch.phone.trim();
+    if (patch.role !== undefined) user.role = patch.role;
+    appendAudit(db, actor, {
+      action: 'UPDATE_USER_ROLE',
+      table: 'users',
+      record_id: user.id,
+      old_value: oldVal,
+      new_value: { name: user.name, phone: user.phone, role: user.role },
     });
     saveDb(db);
     return toSafeUser(user);
@@ -508,7 +877,6 @@ export const mockUserService: UserService = {
   async reactivate(actor, userId, reason) {
     await simulateLatency(200, 340);
     assertPermission(permissions.canManageUsers(actor.role));
-    if (!reason.trim()) throw new ServiceError('Reactivation reason is required.', 400);
     const db = getDb();
     const user = db.users.find((u) => u.id === userId);
     if (!user) throw new ServiceError('User not found.', 404);
@@ -519,7 +887,7 @@ export const mockUserService: UserService = {
       table: 'users',
       record_id: user.id,
       old_value: { status: 'deactivated' },
-      new_value: { status: 'active', reason: reason.trim() },
+      new_value: { status: 'active', reason: reason?.trim() || null },
     });
     saveDb(db);
     return toSafeUser(user);
@@ -543,6 +911,7 @@ export const mockUserService: UserService = {
       new_value: { password_reset: true },
     });
     saveDb(db);
+    return { audit_logged: true };
   },
 };
 
@@ -579,5 +948,50 @@ export const mockAuditService: AuditService = {
     }
 
     return list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  },
+
+  async listPaged(actor, params) {
+    await simulateLatency(150, 260);
+    assertPermission(permissions.canViewAuditLog(actor.role), 'Only Owner can access the Audit Log.');
+    const db = getDb();
+    let list = db.audit_logs.slice();
+    if (params?.userId && params.userId !== 'all') {
+      list = list.filter((a) => a.user_id === params.userId);
+    }
+    if (params?.action && params.action !== 'all') {
+      list = list.filter((a) => a.action === params.action);
+    }
+    if (params?.table && params.table !== 'all') {
+      list = list.filter((a) => a.table === params.table);
+    }
+    if (params?.startDate || params?.endDate) {
+      list = list.filter((a) =>
+        isDateInPeriod(a.timestamp, { startDate: params.startDate, endDate: params.endDate }),
+      );
+    }
+    if (params?.recordId?.trim()) {
+      const r = params.recordId.trim().toLowerCase();
+      list = list.filter((a) => a.record_id.toLowerCase() === r);
+    }
+    list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    const page = Math.max(0, params?.page ?? 0);
+    const pageSize = Math.max(1, params?.pageSize ?? 20);
+    const start = page * pageSize;
+    return { items: list.slice(start, start + pageSize), totalCount: list.length, page, pageSize };
+  },
+
+  async getFilters(actor) {
+    await simulateLatency(100, 180);
+    assertPermission(permissions.canViewAuditLog(actor.role), 'Only Owner can access the Audit Log.');
+    const db = getDb();
+    const userMap = new Map<string, string>();
+    for (const a of db.audit_logs) {
+      if (a.user_id) userMap.set(a.user_id, a.user_name);
+    }
+    return {
+      actions: Array.from(new Set(db.audit_logs.map((a) => a.action))).sort(),
+      tables: Array.from(new Set(db.audit_logs.map((a) => a.table))).sort(),
+      users: Array.from(userMap.entries()).map(([id, name]) => ({ id, name })),
+    };
   },
 };

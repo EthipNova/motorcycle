@@ -1,11 +1,11 @@
-# ORNIX — Motorcycle Dealership Management System (Frontend)
+# ABC Motors — Motorcycle Dealership Management System (Frontend)
 
-ORNIX is a **frontend** Motorcycle Dealership Management System featuring two synchronized interfaces:
+ABC Motors is a **frontend** Motorcycle Dealership Management System featuring two synchronized interfaces:
 
-1. **Public Dealership Website (`/`)** — read-only showroom browsing, motorcycle detail & inquiry/visit booking (`Leads`), online warranty lookup by VIN + phone, and showroom contact page (mock layer). Never exposes cost, profit, VINs, or customer data.
-2. **Private Staff Portal (`/portal`)** — role-based dealership workspace supporting five distinct staff roles (`Owner`, `Manager`, `Sales Staff`, `Cashier / Accountant`, `Storekeeper`). **Authentication (`public.profiles`), Inventory, Models, Leads, Customers, Sales, Payments, Returns, Warranty, Approvals (Discounts + Returns), Suppliers, Purchase Orders, and Receiving now use real Supabase**, while **Expenses, Dashboard, Reports, Users, Audit Log, and the Public website still use the mock service layer**.
+1. **Public Dealership Website (`/`)** — read-only showroom browsing, motorcycle detail & inquiry/visit booking (`Leads`), online warranty lookup by VIN + phone, and showroom contact page (mock layer; newly uploaded Supabase bike/model photos are not shown publicly yet). Never exposes cost, profit, VINs, or customer data.
+2. **Private Staff Portal (`/portal`)** — role-based dealership workspace supporting five distinct staff roles (`Owner`, `Manager`, `Sales Staff`, `Cashier / Accountant`, `Storekeeper`). **Authentication (`public.profiles`) and all Staff Portal modules — Dashboard, Inventory (+ bike photos), Models (+ model photo), Leads, Customers, Sales, Payments, Returns, Warranty, Approvals, Suppliers, Purchase Orders, Receiving, Expenses, Reports, Users, and Audit Log — now use real Supabase**, while **only the Public website still uses the mock service layer**.
 
-> **Scope Note (Auth + Inventory + Models + Leads + Customers + Sales + Payments + Returns + Warranty + Approvals + Purchasing + Receiving on Supabase):** Login/session (`supabase.auth` + `public.profiles`), Inventory (`inventory`, `inventory_events`, lookups, and Inventory RPCs), Models (`models_admin` and `models_*` RPCs), Leads (`leads_admin`, `lead_follow_ups`, `leads_*` RPCs, and `leads_convert_to_customer`), Customers (`customers_admin`, `customer_follow_ups`, `customer_purchases`, `customer_payments`, `customer_warranties`, and `customers_*` RPCs), Sales/Payments/Discount Approvals (`sales_admin`, `sale_installments`, `sale_payments`, `sale_eligible_bikes`, `sales_create`, `sales_record_payment`, `sales_decide_discount`, `sales_cancel`, and `payments_summary`), Returns/Warranty (`returns_admin`, `returns_store_queue`, `warranties_admin`, `warranty_claims_admin`, and `returns_*` / `warranty_*` RPCs), and Suppliers/Purchase Orders/Receiving (`suppliers_admin`, `purchase_orders_admin`, `purchase_order_lines_admin`, `purchase_order_bikes`, `supplier_payments_admin`, `receiving_queue`, `suppliers_*` / `purchasing_*` / `receiving_receive_bike` RPCs, plus `inventory_change_status`) run against Supabase. Expenses, Reports, Dashboard, Users, Audit Log, the Public website (including public Warranty Check), and file/photo storage (Inventory documents, Model photos, Customer ID photos, Supplier & PO attachments) continue using mock data (`ornix_mock_db_v1`) or remain disabled until their modules connect to Supabase. Client-side route/UI guards are convenience only; database views and RPC functions enforce real row/column security.
+> **Scope Note (Portal on Supabase):** All staff portal modules run against Supabase views, RPC functions, the `admin-users` Edge Function, and the public `bike-photos` storage bucket (`bikes/{bikeId}/{uuid}.{ext}` and `models/{modelId}/{uuid}.{ext}`). Internal identifiers (`ornix_mock_db_v1`, env variable names, package/repo names, DB objects, Edge Function name, and demo email domains) intentionally remain unchanged. File/document storage for invoices/customs papers (Inventory Documents tab, Supplier & PO attachments) and the Public website remain disabled or on mock data. Client-side route/UI guards are convenience only; database views, RPCs, storage policies, and the Edge Function enforce real security.
 
 ---
 
@@ -39,7 +39,7 @@ Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANO
 src/
 ├── app/                   # Router layouts (PublicLayout, PortalLayout), PortalRouteGuard, AppProviders
 ├── config/
-│   ├── app.ts             # Currency (ETB), phone (+251), feature & demo flags, and dataSources.{inventory,models,leads,customers,sales,returns,purchasing} switches
+│   ├── app.ts             # Currency (ETB), phone (+251), feature & demo flags, and dataSources.* switches
 │   ├── permissions.ts     # Single source of truth for route guards, actions, and field masking
 │   ├── navigation.ts      # Role-scoped sidebar menus (Sales Staff: Inventory, Customers, My Sales)
 │   └── strings.ts         # Centralized UI strings and formula tooltips
@@ -83,6 +83,19 @@ docs/
 
 ---
 
+## Brand Assets, Logo & Favicons
+
+- **Brand config**: User-visible dealership copy (`ABC Motors`, wordmark text, export filename prefix) lives in `appConfig.brand` inside `src/config/app.ts`.
+- **SVG lockups & component**: `src/assets/brand/abc-motors-icon.svg`, `abc-motors-lockup-light.svg`, `abc-motors-lockup-dark.svg`, and the reusable `src/components/common/Logo.tsx` (`variant: 'full' | 'icon'`, `tone: 'light' | 'dark'`).
+- **Favicons & manifest**: `public/favicon.svg` (handles `prefers-color-scheme`), `public/favicon-32.png`, `public/apple-touch-icon.png` (180×180), `public/icon-192.png`, `public/icon-512.png`, and `public/site.webmanifest` wired in `index.html` (`theme-color: #0E1116`).
+
+## Bike & Model Photos (Supabase Storage)
+
+- **Bucket**: Public bucket `bike-photos` (`image/jpeg`, `image/png`, `image/webp`; max 5 MB; `upsert: false` — staff add files only, no overwrite or hard delete).
+- **Paths**: `bikes/{bikeId}/{uuid}.{ext}` and `models/{modelId}/{uuid}.{ext}` (extension derived from the validated MIME type, never from the user's filename). Only the path is stored in Postgres; display URLs are built with `storage.from('bike-photos').getPublicUrl(path)`.
+- **Client-side preparation (`src/lib/imageUpload.ts`)**: Resizes longest side to 1600px on a canvas and re-encodes as WebP/JPEG (~0.82 quality, stripping EXIF/GPS). Falls back to the original only if canvas prep fails and size ≤ 5 MB.
+- **Rules**: Up to 6 active photos per bike (oldest active is the cover via `inventory_photos.is_cover`), 1 optional photo per model (used as fallback when a bike has no cover photo), and removing/clearing only hides or clears the reference — files stay in storage.
+
 ## Switching Modules Between Supabase & Mock (Rollback)
 
 `appConfig.dataSources` in `src/config/app.ts` enables independent per-module rollback (`'supabase' | 'mock'`):
@@ -94,6 +107,11 @@ docs/
 - `sales` (default `'supabase'`): covers Sales, My Sales, New Sale wizard, Payments & Receipts, and Discount Approvals together (`sales_admin`, `sale_installments`, `sale_payments`, `sale_eligible_bikes`, plus `sales_create`, `sales_record_payment`, `sales_decide_discount`, `sales_cancel`, `payments_summary`).
 - `returns` (default `'supabase'`): covers Returns, Storekeeper inspection queue, Warranty & Claims, and the Returns tab in Approvals (`returns_admin`, `returns_store_queue`, `warranties_admin`, `warranty_claims_admin`, plus `returns_request`, `returns_decide`, `returns_inspect`, `returns_link_exchange`, `warranty_add_claim`, `warranty_update_claim`). Requires `sales` to also be `'supabase'`; otherwise Returns/Warranty behave on mock data automatically.
 - `purchasing` (default `'supabase'`): covers Suppliers, Purchase Orders, Supplier Payments, and Receiving (`suppliers_admin`, `purchase_orders_admin`, `purchase_order_lines_admin`, `purchase_order_bikes`, `supplier_payments_admin`, `receiving_queue`, plus `suppliers_create`, `suppliers_update`, `suppliers_set_active`, `purchasing_create_po`, `purchasing_update_po`, `purchasing_set_po_status`, `purchasing_record_payment`, `receiving_receive_bike`, and `inventory_change_status`).
+- `expenses` (default `'supabase'`): covers Expenses (`expenses_admin`, `expenses_create`, `expenses_void`, `expenses_summary`).
+- `reports` (default `'supabase'`): covers Reports (`reports_access`, `report_sales`, `report_cash`, `report_receivables`, `report_payables`, `report_expenses`, `report_profit`, `report_stock`).
+- `dashboard` (default `'supabase'`): covers the Executive Dashboard (`dashboard_overview(p_from, p_to)`).
+- `users` (default `'supabase'`): covers Users (`users_admin`, `users_update`, `users_set_active`, and the `admin-users` Edge Function for creating staff accounts and resetting passwords — privileged auth administration runs strictly server-side inside that Edge Function).
+- `audit` (default `'supabase'`): covers the read-only Audit Log (`audit_log_admin`, `audit_log_filters`).
 
 To temporarily roll back any connected module to mock data without touching UI components, set its flag to `'mock'`:
 
@@ -106,13 +124,18 @@ dataSources: {
   sales: 'mock',
   returns: 'mock',
   purchasing: 'mock',
+  expenses: 'mock',
+  reports: 'mock',
+  dashboard: 'mock',
+  users: 'mock',
+  audit: 'mock',
 }
 ```
 
 ## Replacing the Remaining Mock Modules With Supabase
 
-Authentication (`services.auth`), Inventory (`services.motorcycles`), Models (`services.models`), Leads (`services.leads`), Customers (`services.customers`), Sales (`services.sales`), Payments (`services.payments`), Returns (`services.returns`), Warranty (`services.warranties`), Approvals, Suppliers, Purchase Orders, and Receiving (`services.purchasing`) already use Supabase. Remaining UI components (Expenses, Dashboard, Reports, Users, Audit Log, Public site including public Warranty Check) communicate through `src/services/api/interfaces.ts` via `src/services/index.ts`.
+Authentication (`services.auth`) and all Staff Portal modules already use Supabase (`dashboard`, `inventory`, `models`, `leads`, `customers`, `sales`, `payments`, `returns`, `warranties`, `purchasing`, `expenses`, `reports`, `users`, `audit`). Only the **Public website** (`services.public`, including public Warranty Check) still reads from the mock layer via `src/services/api/interfaces.ts` and `src/services/index.ts`.
 
-1. Migrate domain services (`PublicService`, `ModelService`, `MotorcycleService`, `LeadService`, `CustomerService`, `SalesService`, `PaymentService`, `ReturnService`, `WarrantyService`, `PurchasingService`, `ExpenseService`, `DashboardAndReportService`, `UserService`, `AuditService`) to Supabase queries/RPCs governed by RLS.
-2. Remove the temporary `src/services/mock/actorBridge.ts` wrapper in `src/services/index.ts` as modules migrate to real Supabase Auth user UUIDs.
+1. Migrate `PublicService` to Supabase public views/RPCs governed by RLS (exposing bike/model photos publicly without VIN, cost, profit, or customer data).
+2. Remove the temporary `src/services/mock/actorBridge.ts` wrapper in `src/services/index.ts` once the Public site no longer relies on mock records.
 3. Set `appConfig.enableDemoTools = false` in `src/config/app.ts` and remove `src/services/mock/` once all modules are migrated.

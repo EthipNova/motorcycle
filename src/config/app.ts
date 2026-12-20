@@ -1,7 +1,17 @@
+const BRAND_CONFIG = {
+  name: 'ABC Motors',
+  shortName: 'ABC',
+  wordmarkTop: 'ABC',
+  wordmarkBottom: 'Motors',
+  tagline: 'Precision Motorcycles & Transparent Ownership',
+  exportPrefix: 'abc-motors',
+} as const;
+
 export const appConfig = {
-  dealershipName: 'ORNIX',
-  dealershipFullName: 'ORNIX Motors',
-  dealershipTagline: 'Precision Motorcycles & Transparent Ownership',
+  brand: BRAND_CONFIG,
+  dealershipName: BRAND_CONFIG.name,
+  dealershipFullName: BRAND_CONFIG.name,
+  dealershipTagline: BRAND_CONFIG.tagline,
   dealershipAddress: 'Bole Medhanialem, Cameroon St, Addis Ababa, Ethiopia',
   dealershipPhone: '+251 11 555 0190',
   dealershipMobile: '+251 911 234 567',
@@ -34,6 +44,11 @@ export const appConfig = {
     sales: 'supabase' as 'supabase' | 'mock',
     returns: 'supabase' as 'supabase' | 'mock',
     purchasing: 'supabase' as 'supabase' | 'mock',
+    expenses: 'supabase' as 'supabase' | 'mock',
+    reports: 'supabase' as 'supabase' | 'mock',
+    dashboard: 'supabase' as 'supabase' | 'mock',
+    users: 'supabase' as 'supabase' | 'mock',
+    audit: 'supabase' as 'supabase' | 'mock',
   },
 } as const;
 
@@ -43,6 +58,26 @@ export function isReturnsSupabaseEnabled(): boolean {
 
 export function isPurchasingSupabaseEnabled(): boolean {
   return appConfig.dataSources.purchasing === 'supabase';
+}
+
+export function isExpensesSupabaseEnabled(): boolean {
+  return appConfig.dataSources.expenses === 'supabase';
+}
+
+export function isReportsSupabaseEnabled(): boolean {
+  return appConfig.dataSources.reports === 'supabase';
+}
+
+export function isDashboardSupabaseEnabled(): boolean {
+  return appConfig.dataSources.dashboard === 'supabase';
+}
+
+export function isUsersSupabaseEnabled(): boolean {
+  return appConfig.dataSources.users === 'supabase';
+}
+
+export function isAuditSupabaseEnabled(): boolean {
+  return appConfig.dataSources.audit === 'supabase';
 }
 
 export type AppConfig = typeof appConfig;

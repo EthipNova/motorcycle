@@ -1,8 +1,12 @@
 import type { DatePeriodFilter } from '@/lib/finance';
 import type {
+  AdminUserListResultDTO,
   Attachment,
   AuditLog,
+  AuditLogFiltersDTO,
+  AuditLogListResultDTO,
   BikeBodyType,
+  CashReportDTO,
   Customer,
   CustomerDetailDTO,
   CustomerListDTO,
@@ -12,6 +16,11 @@ import type {
   DiscountApprovalStatus,
   ExpenseCategory,
   ExpenseEnrichedDTO,
+  ExpenseListResultDTO,
+  ExpenseSortField,
+  ExpenseStatusFilter,
+  ExpensesReportDTO,
+  ExpenseSummaryDTO,
   InstallmentInterval,
   InventoryFilterOptionsDTO,
   InventoryFormLookupsDTO,
@@ -30,22 +39,26 @@ import type {
   MotorcycleDetailDTO,
   MotorcycleDTO,
   MotorcycleStatus,
+  PayablesReportDTO,
   PaymentEnrichedDTO,
   PaymentListResultDTO,
   PaymentMethod,
   PaymentSortField,
   PaymentSummaryDTO,
   POStatus,
+  ProfitReportDTO,
   PublicMotorcycleDTO,
   PublicWarrantyCheckDTO,
   PurchaseOrderEnrichedDTO,
   PurchaseOrderListResultDTO,
   PurchaseOrderSortField,
   PurchasingLookupsDTO,
+  ReceivablesReportDTO,
   ReceivingBikeDTO,
   ReceivingListResultDTO,
   ReceivingSortField,
   ReportDataDTO,
+  ReportsAccessDTO,
   ReturnApprovalEffects,
   ReturnDTO,
   ReturnFullDTO,
@@ -59,7 +72,9 @@ import type {
   SalePlanType,
   SaleRepOptionDTO,
   SaleSortField,
+  SalesReportDTO,
   SaleStatus,
+  StockReportDTO,
   Supplier,
   SupplierListDTO,
   SupplierListResultDTO,
@@ -654,9 +669,31 @@ export interface ExpenseService {
       includeVoided?: boolean;
     },
   ): Promise<ExpenseEnrichedDTO[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      category?: ExpenseCategory;
+      startDate?: string;
+      endDate?: string;
+      status?: ExpenseStatusFilter;
+      search?: string;
+      sortBy?: ExpenseSortField;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<ExpenseListResultDTO>;
+  getSummary(
+    actor: SafeUser,
+    params?: {
+      startDate?: string;
+      endDate?: string;
+      category?: ExpenseCategory;
+    },
+  ): Promise<ExpenseSummaryDTO>;
   create(
     actor: SafeUser,
-    input: { category: ExpenseCategory; amount: number; date: string; note: string },
+    input: { category: ExpenseCategory; amount: number; date: string; note?: string },
   ): Promise<ExpenseEnrichedDTO>;
   voidExpense(actor: SafeUser, id: string, reason: string): Promise<ExpenseEnrichedDTO>;
 }
@@ -673,20 +710,62 @@ export interface DashboardAndReportService {
       modelId?: string;
     },
   ): Promise<ReportDataDTO>;
+  getReportsAccess(actor: SafeUser): Promise<ReportsAccessDTO>;
+  getSalesReport(
+    actor: SafeUser,
+    params: {
+      startDate?: string;
+      endDate?: string;
+      soldBy?: string;
+      brand?: string;
+      modelId?: string;
+    },
+  ): Promise<SalesReportDTO>;
+  getCashReport(
+    actor: SafeUser,
+    params: { startDate?: string; endDate?: string },
+  ): Promise<CashReportDTO>;
+  getReceivablesReport(actor: SafeUser): Promise<ReceivablesReportDTO>;
+  getPayablesReport(actor: SafeUser): Promise<PayablesReportDTO>;
+  getExpensesReport(
+    actor: SafeUser,
+    params: { startDate?: string; endDate?: string; category?: ExpenseCategory },
+  ): Promise<ExpensesReportDTO>;
+  getProfitReport(
+    actor: SafeUser,
+    params: { startDate?: string; endDate?: string },
+  ): Promise<ProfitReportDTO>;
+  getStockReport(actor: SafeUser): Promise<StockReportDTO>;
+  getReportModelOptions(actor: SafeUser): Promise<{ id: string; brand: string; name: string }[]>;
 }
 
 export interface UserService {
   list(actor: SafeUser): Promise<SafeUser[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      search?: string;
+      role?: UserRole;
+      status?: 'all' | 'active' | 'deactivated';
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<AdminUserListResultDTO>;
   create(
     actor: SafeUser,
     input: {
       name: string;
       email: string;
-      username: string;
+      username?: string;
       phone: string;
       role: UserRole;
       password: string;
     },
+  ): Promise<SafeUser>;
+  updateUser(
+    actor: SafeUser,
+    userId: string,
+    patch: { name?: string; phone?: string; role?: UserRole },
   ): Promise<SafeUser>;
   updateRole(
     actor: SafeUser,
@@ -695,8 +774,12 @@ export interface UserService {
     reason?: string,
   ): Promise<SafeUser>;
   deactivate(actor: SafeUser, userId: string, reason: string): Promise<SafeUser>;
-  reactivate(actor: SafeUser, userId: string, reason: string): Promise<SafeUser>;
-  resetPassword(actor: SafeUser, userId: string, newPassword: string): Promise<void>;
+  reactivate(actor: SafeUser, userId: string, reason?: string): Promise<SafeUser>;
+  resetPassword(
+    actor: SafeUser,
+    userId: string,
+    newPassword: string,
+  ): Promise<{ audit_logged?: boolean } | void>;
   listSalesReps(actor: SafeUser): Promise<{ id: string; name: string; role: UserRole }[]>;
 }
 
@@ -712,6 +795,20 @@ export interface AuditService {
       search?: string;
     },
   ): Promise<AuditLog[]>;
+  listPaged(
+    actor: SafeUser,
+    params?: {
+      userId?: string;
+      action?: string;
+      table?: string;
+      startDate?: string;
+      endDate?: string;
+      recordId?: string;
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<AuditLogListResultDTO>;
+  getFilters(actor: SafeUser): Promise<AuditLogFiltersDTO>;
 }
 
 export interface OrnixServices {

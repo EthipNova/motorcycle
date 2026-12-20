@@ -10,29 +10,37 @@ import type {
   SalePlanType,
 } from '@/types';
 
-export function usePaymentsList(params: {
-  method?: PaymentMethod;
-  startDate?: string;
-  endDate?: string;
-  search?: string;
-  saleId?: string;
-  sortBy?: PaymentSortField;
-  sortDir?: 'asc' | 'desc';
-  page?: number;
-  pageSize?: number;
-}) {
+export function usePaymentsList(
+  params: {
+    method?: PaymentMethod;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    saleId?: string;
+    sortBy?: PaymentSortField;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  },
+  enabled = true,
+) {
   const actor = usePortalUser();
   return useQuery({
     queryKey: ['payments', 'paged', actor.id, actor.role, params],
     queryFn: () => services.payments.listPaged(actor, params),
+    enabled,
   });
 }
 
-export function usePaymentSummary(period?: { startDate?: string; endDate?: string }) {
+export function usePaymentSummary(
+  period?: { startDate?: string; endDate?: string },
+  enabled = true,
+) {
   const actor = usePortalUser();
   return useQuery({
     queryKey: ['payment-summary', actor.id, actor.role, period],
     queryFn: () => services.payments.getSummary(actor, period),
+    enabled,
   });
 }
 

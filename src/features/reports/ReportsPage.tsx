@@ -1,5 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { appConfig, isReportsSupabaseEnabled } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
 import { formatDate, formatMoney, minorToMajor } from '@/lib/format';
@@ -22,10 +23,18 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import SupabaseReportsView from './SupabaseReportsView';
 
 const ReportsChart = lazy(() => import('./ReportsChart'));
 
 export default function ReportsPage() {
+  if (isReportsSupabaseEnabled()) {
+    return <SupabaseReportsView />;
+  }
+  return <MockReportsPage />;
+}
+
+function MockReportsPage() {
   const actor = usePortalUser();
   const scope = permissions.getReportScope(actor.role);
   const canSeePrices = permissions.canViewPrices(actor.role);
@@ -143,7 +152,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-6">
       <div className="print-only border-b border-gray-300 pb-3 mb-4">
-        <h1 className="text-xl font-bold">ORNIX Motors — Dealership Report</h1>
+        <h1 className="text-xl font-bold">{appConfig.brand.name} — Dealership Report</h1>
         <p className="text-xs text-gray-600">
           Scope: {scope.toUpperCase()} · Generated {new Date().toLocaleString()}
         </p>
@@ -162,7 +171,7 @@ export default function ReportsPage() {
         description="Filterable operational and financial reporting with PDF print layout and Excel export."
         actions={
           <div className="no-print">
-            <ExportMenu filename={`ornix-report-${scope}`} getExcelSheets={buildExcelSheets} />
+            <ExportMenu filename={`${appConfig.brand.exportPrefix}-report-${scope}`} getExcelSheets={buildExcelSheets} />
           </div>
         }
       />

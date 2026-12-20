@@ -3,6 +3,8 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -30,27 +32,31 @@ export default function DashboardCharts({ data }: { data: DashboardSummaryDTO })
     period: d.period,
     Revenue: minorToMajor(d.revenue),
     Cash: minorToMajor(d.cash),
-    revenueMinor: d.revenue,
-    cashMinor: d.cash,
   }));
+  const hasRevCashActivity = data.revenue_vs_cash_series.some(
+    (d) => d.revenue !== 0 || d.cash !== 0,
+  );
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      {/* Revenue vs Cash Collected */}
+      {/* Revenue vs Cash Collected (continuous daily line chart) */}
       <Card className="lg:col-span-6">
         <CardHeader>
           <CardTitle>Revenue vs. Cash Collected</CardTitle>
+          <p className="text-[11px] text-muted-foreground">
+            Revenue dated by final payment; cash collected includes refunds on refund date
+          </p>
         </CardHeader>
         <CardContent className="h-[280px]">
-          {revCashData.length === 0 ? (
+          {!hasRevCashActivity ? (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
               No sales or payment activity in this period.
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={revCashData}>
+              <LineChart data={revCashData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E6ED" />
-                <XAxis dataKey="period" tick={{ fontSize: 11 }} />
+                <XAxis dataKey="period" tick={{ fontSize: 11 }} minTickGap={16} />
                 <YAxis
                   tick={{ fontSize: 11 }}
                   tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`}
@@ -58,21 +64,25 @@ export default function DashboardCharts({ data }: { data: DashboardSummaryDTO })
                 <Tooltip
                   formatter={(value) => formatMoney(Math.round(Number(value) * 100))}
                 />
-                <Bar
+                <Line
+                  type="monotone"
                   dataKey="Revenue"
-                  fill="#0E1116"
-                  radius={[4, 4, 0, 0]}
+                  stroke="#0E1116"
+                  strokeWidth={2}
+                  dot={false}
                   isAnimationActive={!prefersReducedMotion}
                   animationDuration={500}
                 />
-                <Bar
+                <Line
+                  type="monotone"
                   dataKey="Cash"
-                  fill="#F25C2A"
-                  radius={[4, 4, 0, 0]}
+                  stroke="#F25C2A"
+                  strokeWidth={2}
+                  dot={false}
                   isAnimationActive={!prefersReducedMotion}
                   animationDuration={500}
                 />
-              </BarChart>
+              </LineChart>
             </ResponsiveContainer>
           )}
         </CardContent>
@@ -82,7 +92,9 @@ export default function DashboardCharts({ data }: { data: DashboardSummaryDTO })
       <Card className="lg:col-span-3">
         <CardHeader>
           <CardTitle>Best-Selling Models</CardTitle>
-          <p className="text-[11px] text-muted-foreground">Completed, non-returned sales basis</p>
+          <p className="text-[11px] text-muted-foreground">
+            Completed, non-returned sales basis
+          </p>
         </CardHeader>
         <CardContent className="h-[280px]">
           {data.best_selling_models.length === 0 ? (
@@ -119,6 +131,7 @@ export default function DashboardCharts({ data }: { data: DashboardSummaryDTO })
       <Card className="lg:col-span-3">
         <CardHeader>
           <CardTitle>Active Stock Mix</CardTitle>
+          <p className="text-[11px] text-muted-foreground">As of today</p>
         </CardHeader>
         <CardContent className="h-[280px] flex flex-col">
           <div className="flex-1">
@@ -141,7 +154,15 @@ export default function DashboardCharts({ data }: { data: DashboardSummaryDTO })
                     />
                   ))}
                 </Pie>
-                <Tooltip />
+                <Tooltip
+                  formatter={(value, _name, item) => {
+                    const row = item?.payload as { value?: number } | undefined;
+                    if (row?.value !== undefined) {
+                      return `${String(value)} unit(s) · ${formatMoney(row.value)}`;
+                    }
+                    return `${String(value)} unit(s)`;
+                  }}
+                />
               </PieChart>
             </ResponsiveContainer>
           </div>

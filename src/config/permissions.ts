@@ -64,7 +64,7 @@ export const ROUTE_PERMISSIONS: Record<PortalRouteKey, readonly UserRole[]> = {
   purchaseOrders: ['owner', 'manager', 'cashier'],
   receiving: ['owner', 'manager', 'storekeeper'],
   expenses: ['owner', 'cashier'],
-  reports: ['owner', 'manager', 'sales', 'cashier', 'storekeeper'],
+  reports: ['owner', 'manager', 'cashier', 'storekeeper'],
   users: ['owner'],
   auditLog: ['owner'],
 };

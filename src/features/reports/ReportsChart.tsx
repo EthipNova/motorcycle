@@ -2,6 +2,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -16,12 +17,14 @@ export default function ReportsChart({
   dataKey,
   isMoney = true,
   color = '#F25C2A',
+  colorBySign = false,
 }: {
   title: string;
   data: { name: string; value: number }[];
   dataKey: string;
   isMoney?: boolean;
   color?: string;
+  colorBySign?: boolean;
 }) {
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
@@ -30,6 +33,7 @@ export default function ReportsChart({
 
   const chartData = data.map((d) => ({
     name: d.name,
+    raw: d.value,
     [dataKey]: isMoney ? minorToMajor(d.value) : d.value,
   }));
 
@@ -60,7 +64,12 @@ export default function ReportsChart({
                 radius={[4, 4, 0, 0]}
                 isAnimationActive={!prefersReducedMotion}
                 animationDuration={480}
-              />
+              >
+                {colorBySign &&
+                  chartData.map((entry, idx) => (
+                    <Cell key={idx} fill={entry.raw < 0 ? '#D92D20' : color} />
+                  ))}
+              </Bar>
             </BarChart>
           </ResponsiveContainer>
         )}

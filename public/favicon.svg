@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bg { fill: #0E1116; }
+    .ring { stroke: #F25C2A; }
+    .border { stroke: transparent; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #151A22; }
+      .border { stroke: #334155; }
+    }
+  </style>
+  <rect class="bg" width="64" height="64" rx="14"/>
+  <rect class="border" x="1.5" y="1.5" width="61" height="61" rx="12.5" stroke-width="3"/>
+  <path class="ring" d="M47 43.5A18 18 0 1 1 48.5 23" stroke-width="6" stroke-linecap="round"/>
+  <path d="M20 46L33.5 16H41L50 46H42.2L40.3 39.2H29.4L26.9 46H20Z" fill="#FFFFFF"/>
+  <path class="bg" d="M31.6 33.2H38.6L36.2 24.4L31.6 33.2Z"/>
+  <path class="ring" d="M12 36H25" stroke-width="4.5" stroke-linecap="round"/>
+</svg>

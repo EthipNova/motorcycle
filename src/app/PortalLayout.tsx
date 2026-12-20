@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { m } from 'motion/react';
@@ -38,7 +38,7 @@ import { pageTransition } from '@/lib/motion';
 import { services } from '@/services';
 import type { UserRole } from '@/types';
 import { LeaveConfirmDialog } from '@/components/common/LeaveConfirmDialog';
-import { OrnixLogo } from '@/components/common/OrnixLogo';
+import { Logo } from '@/components/common/Logo';
 import { PageSkeleton } from '@/components/common/StateViews';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -149,6 +149,18 @@ export function PortalLayout() {
     [setHasUnsavedChanges, requestGuardedNavigate],
   );
 
+  const breadcrumbs = useMemo(
+    () => (user ? buildBreadcrumbs(location.pathname, user.role) : []),
+    [location.pathname, user],
+  );
+  const pageTitleLabel = breadcrumbs[breadcrumbs.length - 1]?.label ?? 'Portal';
+
+  useEffect(() => {
+    if (user) {
+      document.title = `${pageTitleLabel} | ${appConfig.brand.name}`;
+    }
+  }, [user, pageTitleLabel]);
+
   if (!initialized) {
     return (
       <div className="min-h-screen bg-surface p-6">
@@ -162,7 +174,6 @@ export function PortalLayout() {
   }
 
   const menuItems = getMenuForRole(user.role);
-  const breadcrumbs = buildBreadcrumbs(location.pathname, user.role);
   const isSalesAreaRoute =
     location.pathname === '/portal/sales' || location.pathname.startsWith('/portal/sales/');
 
@@ -248,7 +259,7 @@ export function PortalLayout() {
         >
           <Link
             to="/"
-            aria-label="ORNIX Public Website"
+            aria-label={`${appConfig.brand.name} Public Website`}
             onClick={(e) => {
               if (hasUnsavedRef.current) {
                 e.preventDefault();
@@ -256,7 +267,7 @@ export function PortalLayout() {
               }
             }}
           >
-            <OrnixLogo variant="light" collapsed={collapsed} />
+            <Logo variant={collapsed ? 'icon' : 'full'} tone="dark" />
           </Link>
         </div>
 
@@ -280,7 +291,7 @@ export function PortalLayout() {
         >
           <SheetHeader className="border-graphite-800 px-4 py-4">
             <SheetTitle className="text-white">
-              <OrnixLogo variant="light" />
+              <Logo variant="full" tone="dark" />
             </SheetTitle>
           </SheetHeader>
           {renderNavLinks(false, () => setMobileDrawerOpen(false))}

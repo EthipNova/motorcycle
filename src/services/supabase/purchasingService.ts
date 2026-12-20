@@ -1,3 +1,4 @@
+import { appConfig } from '@/config/app';
 import { supabase } from '@/lib/supabase';
 import type { PurchasingService } from '@/services/api';
 import { ServiceError } from '@/services/mock/store';
@@ -733,7 +734,7 @@ export const supabasePurchasingService: PurchasingService = {
       vin: params.p_vin,
       engine_no: params.p_engine_no,
       model_id: '',
-      brand: 'ORNIX',
+      brand: appConfig.brand.name,
       model_name: 'Motorcycle',
       engine_cc: 0,
       body_type: 'sport',

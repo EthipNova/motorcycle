@@ -1,16 +1,22 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ArrowLeft, Info, Save } from 'lucide-react';
+import { toast } from 'sonner';
+import { appConfig } from '@/config/app';
 import { permissions } from '@/config/permissions';
 import { usePortalUser } from '@/hooks/useAuth';
+import { MAX_BIKE_PHOTOS } from '@/lib/imageUpload';
 import { majorToMinor, minorToMajor } from '@/lib/format';
 import { ServiceError } from '@/services/mock/store';
+import { supabasePhotosService } from '@/services/supabase/photosService';
 import { useInventoryLookups, useMotorcycleMutations } from './hooks';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ErrorState, PageSkeleton } from '@/components/common/StateViews';
+import { PhotoPicker, type SelectedPhotoItem } from '@/components/forms/PhotoPicker';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -52,11 +58,17 @@ type CreateBikeValues = z.infer<typeof createBikeSchema>;
 export default function InventoryNewPage() {
   const actor = usePortalUser();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
+  const isSupabaseInventory = appConfig.dataSources.inventory === 'supabase';
   const isStorekeeper = actor.role === 'storekeeper';
   const canSeePrices = permissions.canViewPrices(actor.role);
   const canSeeCost = permissions.canViewInventoryCost(actor.role);
   const canToggleWeb = permissions.canToggleWebsite(actor.role);
+
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<Record<string, 'uploading' | 'done' | 'error'>>({});
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
 
   const {
     data: lookups,
@@ -163,6 +175,34 @@ export default function InventoryNewPage() {
         condition_note: values.condition_note,
         show_on_website: canToggleWeb ? values.show_on_website : false,
       });
+
+      if (isSupabaseInventory && selectedPhotos.length > 0) {
+        setIsUploadingPhotos(true);
+        const failedNames: string[] = [];
+        for (const item of selectedPhotos) {
+          setUploadProgress((prev) => ({ ...prev, [item.id]: 'uploading' }));
+          try {
+            await supabasePhotosService.uploadAndRegisterBikePhoto(created.id, item.file);
+            setUploadProgress((prev) => ({ ...prev, [item.id]: 'done' }));
+          } catch (uploadErr) {
+            setUploadProgress((prev) => ({ ...prev, [item.id]: 'error' }));
+            failedNames.push(
+              `${item.file.name} (${uploadErr instanceof Error ? uploadErr.message : 'failed'})`,
+            );
+          }
+        }
+        setIsUploadingPhotos(false);
+        qc.invalidateQueries({ queryKey: ['inventory-photos', created.id] });
+        qc.invalidateQueries({ queryKey: ['inventory-photo-covers'] });
+        qc.invalidateQueries({ queryKey: ['motorcycles'] });
+        if (failedNames.length > 0) {
+          toast.warning(
+            `Motorcycle saved, but ${failedNames.length} photo(s) failed to upload: ${failedNames.join('; ')}. You can add them on the bike detail page.`,
+          );
+        }
+        selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      }
+
       navigate(`/portal/inventory/${created.id}`);
     } catch (err) {
       if (err instanceof ServiceError && err.field === 'vin') {
@@ -450,13 +490,33 @@ export default function InventoryNewPage() {
               </div>
             )}
 
+            {isSupabaseInventory && (
+              <PhotoPicker
+                items={selectedPhotos}
+                onChange={setSelectedPhotos}
+                maxFiles={MAX_BIKE_PHOTOS}
+                disabled={createBike.isPending || isUploadingPhotos}
+                progressMap={uploadProgress}
+                label="Motorcycle Photos (Optional)"
+              />
+            )}
+
             <div className="flex justify-end gap-3">
-              <Button type="button" variant="outline" onClick={() => navigate('/portal/inventory')}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={createBike.isPending || isUploadingPhotos}
+                onClick={() => navigate('/portal/inventory')}
+              >
                 Cancel
               </Button>
-              <Button type="submit" disabled={createBike.isPending}>
+              <Button type="submit" disabled={createBike.isPending || isUploadingPhotos}>
                 <Save className="h-4 w-4" />
-                {createBike.isPending ? 'Saving...' : 'Save Motorcycle'}
+                {isUploadingPhotos
+                  ? 'Uploading Photos...'
+                  : createBike.isPending
+                    ? 'Saving...'
+                    : 'Save Motorcycle'}
               </Button>
             </div>
           </form>

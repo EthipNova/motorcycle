@@ -29,26 +29,31 @@ export function invalidateSalesAndRelatedQueries(qc: QueryClient, saleId?: strin
   qc.invalidateQueries({ queryKey: ['customer'] });
   qc.invalidateQueries({ queryKey: ['warranties'] });
   qc.invalidateQueries({ queryKey: ['dashboard'] });
+  qc.invalidateQueries({ queryKey: ['reports'] });
   qc.invalidateQueries({ queryKey: ['audit-logs'] });
 }
 
-export function useSalesList(params: {
-  status?: SaleStatus;
-  soldBy?: string;
-  startDate?: string;
-  endDate?: string;
-  search?: string;
-  onlyMine?: boolean;
-  discountApproval?: DiscountApprovalStatus;
-  sortBy?: SaleSortField;
-  sortDir?: 'asc' | 'desc';
-  page?: number;
-  pageSize?: number;
-}) {
+export function useSalesList(
+  params: {
+    status?: SaleStatus;
+    soldBy?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    onlyMine?: boolean;
+    discountApproval?: DiscountApprovalStatus;
+    sortBy?: SaleSortField;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  },
+  enabled = true,
+) {
   const actor = usePortalUser();
   return useQuery({
     queryKey: ['sales', 'paged', actor.id, actor.role, params],
     queryFn: () => services.sales.listPaged(actor, params),
+    enabled,
   });
 }
 

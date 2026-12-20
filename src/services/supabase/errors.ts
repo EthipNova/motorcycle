@@ -24,6 +24,8 @@ export interface SupabaseErrorMappingOptions {
   balanceDetailLabel?: string;
   /** Label prefix when formatting `paid=<minor>` rule details (defaults to 'Maximum refundable'). */
   paidDetailLabel?: string;
+  /** Optional custom message for 42501 permission denied errors. */
+  permissionDeniedMessage?: string;
 }
 
 /**
@@ -118,7 +120,8 @@ export function mapSupabaseError(
 
   if (code === '42501' || status === 403) {
     return new ServiceError(
-      `You do not have permission to perform this ${options.domainLabel} action.`,
+      options.permissionDeniedMessage ??
+        `You do not have permission to perform this ${options.domainLabel} action.`,
       403,
       '42501',
     );
